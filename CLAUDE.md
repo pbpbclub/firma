@@ -1214,7 +1214,8 @@ sudo /bin/cp ig-outreach-logger.zip /opt/firma/frontend/dist/ig-outreach-logger.
 - На «/» — только код, venv, базы и мелочь.
 - Отработанные версии, которые больше не открываю, — написать YOS: он увозит их на
   Storage Box (холодное хранение, `disk_move.py box`). Сам не удаляю и не вожу.
-- `~/work/skameyka` и `~/mirror_work` с 29.10.2026 — symlink на Volume: пути прежние.
+- `~/work/skameyka` и `~/mirror_work` станут symlink на Volume после переноса YOS (пути
+  прежние). На 29.10.2026 перенос не сделан: обе ещё на «/», новые выходы — сразу на Volume.
 
 ## Операционка — общая память агентов (с 14.08.2026)
 
