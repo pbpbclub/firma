@@ -14,6 +14,8 @@ from uuid import uuid4
 from datetime import date, timedelta
 
 from auth import get_current_user
+from audit import audit
+from privacy import require_owner
 from db import get_production, get_finance, get_zenmoney
 from routers.zenmoney import _load_payee_rules, _resolve_payee, _CATEGORY_RU, contractor_tokens
 
@@ -150,6 +152,7 @@ def inbox(
     amount_min: Optional[float] = None,
     amount_max: Optional[float] = None,
     show_dismissed: bool = False,
+    transaction_id: Optional[str] = None,
     limit: int = Query(100, le=2000),
     user=Depends(get_current_user),
 ):
@@ -175,6 +178,8 @@ def inbox(
             sql = (f"SELECT * FROM transactions WHERE direction = 'out'"
                    f" AND NOT {TAX_TX_SQL} AND NOT {OWN_TRANSFER_SQL} AND NOT {BANK_FEE_SQL}")
             params: list = []
+            if transaction_id is not None:
+                sql += " AND CAST(id AS TEXT) = ?"; params.append(transaction_id)
             if date_from:
                 sql += " AND date >= ?"; params.append(date_from)
             if date_to:
@@ -220,7 +225,7 @@ def inbox(
         finally:
             conn.close()
     else:
-        if not date_from:
+        if not date_from and transaction_id is None:
             date_from = (date.today() - timedelta(days=ZEN_DEFAULT_DAYS)).isoformat()
         from zm_scope import scope_for
         import abroad_routes
@@ -232,6 +237,8 @@ def inbox(
             frag, fparams = zscope.tx_sql(both_legs=True)
             sql = "SELECT * FROM zm_transactions WHERE outcome > 0 AND income = 0 AND deleted = 0" + frag
             params: list = list(fparams)
+            if transaction_id is not None:
+                sql += " AND id = ?"; params.append(transaction_id)
             if date_from:
                 sql += " AND date >= ?"; params.append(date_from)
             if date_to:
@@ -304,6 +311,47 @@ def inbox(
     # ложно-свежей. UI обязан показать предупреждение вместо тихого списка.
     return {"items": out, "count": len(out), "truncated": truncated, "source": source,
             "degraded": degraded}
+
+
+class LinkZenExpense(BaseModel):
+    order_id: str
+    expense_id: str
+    transaction_id: str
+
+
+@router.post("/link-zen-expense")
+def link_zen_expense(body: LinkZenExpense, user=Depends(require_owner)):
+    """Связать существующий расход с выплатой без второй строки в плане-факте."""
+    conn = get_production()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            """SELECT e.* FROM expenses e JOIN orders o ON o.id=e.order_id
+               WHERE e.id=? AND (o.id=? OR o.number=?)""",
+            (body.expense_id, body.order_id, body.order_id),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(404, "Расход не найден в заказе")
+        if row["zenmoney_tx_id"] == body.transaction_id:
+            return dict(row)
+        if row["zenmoney_tx_id"] or row["finance_tx_id"] or row["group_id"] or row["payment_source"] or row["settled_by"] not in (None, "cash"):
+            raise HTTPException(409, "Расход уже связан или учтён в другом контуре расчётов")
+        candidates = inbox(source="zen", transaction_id=body.transaction_id, limit=1, user=user)
+        if candidates["degraded"]:
+            raise HTTPException(503, "Фирма не смогла проверить существующие привязки")
+        if not candidates["items"]:
+            raise HTTPException(409, "Выплата ZenMoney отсутствует в очереди разноски")
+        transaction = candidates["items"][0]
+        if round(row["amount"], 2) != round(transaction["amount"], 2):
+            raise HTTPException(409, "Суммы выплаты и расхода различаются")
+        conn.execute("UPDATE expenses SET zenmoney_tx_id=?, matched_by='zen-reconcile' WHERE id=?",
+                     (body.transaction_id, body.expense_id))
+        audit(conn, "expense", body.expense_id, "update", "Расход связан с выплатой ZenMoney", before_row=row)
+        updated = conn.execute("SELECT * FROM expenses WHERE id=?", (body.expense_id,)).fetchone()
+        conn.commit()
+        return dict(updated)
+    finally:
+        conn.close()
 
 
 class Allocation(BaseModel):
@@ -428,6 +476,13 @@ def create_from_tx(body: FromTxIn):
 
     conn = get_production()
     try:
+        if body.source == "zen":
+            conn.execute("BEGIN IMMEDIATE")
+            _, fresh_zen_done, degraded = _allocated_ids()
+            if degraded:
+                raise HTTPException(503, "Фирма не смогла проверить существующие привязки")
+            if str(body.tx_id) in fresh_zen_done:
+                raise HTTPException(409, "Транзакция уже разнесена")
         # Мастер обязан существовать: непустой, но выдуманный id создавал расход,
         # который не виден ни в заказе (order_id IS NULL), ни на одном лицевом счёте
         # (_entries ищет по master_id) — ровно то, что проверка должна была исключить.

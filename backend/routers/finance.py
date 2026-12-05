@@ -3,8 +3,8 @@ from auth import get_current_user
 from pydantic import BaseModel
 from typing import Optional, List
 from audit import audit
-from db import get_finance, get_production, get_analytics
-from datetime import datetime
+from db import get_finance, get_production, get_analytics, get_zenmoney
+from datetime import datetime, timezone
 import sqlite3
 import uuid
 
@@ -24,11 +24,13 @@ def get_balance():
         accounts = []
         for acc, name in ACCOUNT_NAMES.items():
             row = conn.execute(
-                "SELECT balance FROM account_balances WHERE account=? ORDER BY updated_at DESC LIMIT 1",
+                "SELECT balance, updated_at FROM account_balances WHERE account=? ORDER BY updated_at DESC LIMIT 1",
                 (acc,),
             ).fetchone()
             bal = round(row["balance"], 2) if row else 0.0
-            accounts.append({"account": acc, "name": name, "balance": bal})
+            accounts.append({"account": acc, "name": name, "balance": bal,
+                             "balance_updated_at": row["updated_at"] if row else None,
+                             "balance_available": row is not None})
         total = round(sum(a["balance"] for a in accounts), 2)
         return {"accounts": accounts, "total": total}
     except Exception as e:
@@ -37,6 +39,33 @@ def get_balance():
         raise HTTPException(status_code=503, detail=f"База недоступна: {e}")
     finally:
         conn.close()
+
+
+@router.get("/source-freshness")
+def get_source_freshness():
+    """Время успешной загрузки и период выписки, отдельно от времени запроса."""
+    sources = {}
+    fin = get_finance()
+    try:
+        for key, source in (("tbank", "tbank_api"), ("sber", "sber_1c")):
+            row = fin.execute(
+                """SELECT imported_at, date_from, date_to FROM import_log
+                   WHERE source=? ORDER BY imported_at DESC, id DESC LIMIT 1""", (source,),
+            ).fetchone()
+            sources[key] = {"last_success_at": row["imported_at"] if row else None,
+                            "statement_from": row["date_from"] if row else None,
+                            "statement_to": row["date_to"] if row else None}
+    finally:
+        fin.close()
+    zen = get_zenmoney()
+    try:
+        meta = dict(zen.execute("SELECT key,value FROM zm_meta WHERE key IN ('server_ts','last_success_at')"))
+    finally:
+        zen.close()
+    ts = meta.get("server_ts")
+    checkpoint = datetime.fromtimestamp(int(ts), timezone.utc).isoformat() if ts and ts.isdigit() and int(ts) > 0 else None
+    sources["zenmoney"] = {"last_success_at": meta.get("last_success_at"), "server_checkpoint_at": checkpoint}
+    return sources
 
 
 @router.get("/free-cash")
