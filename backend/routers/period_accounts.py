@@ -66,3 +66,47 @@ def contractor_history(name: str = Query(min_length=1), offset: int = Query(0, g
                               WHERE instr(lower(c.name),lower(?)) OR c.id=?
                               ORDER BY c.id,e.happened_at DESC,e.id LIMIT 100 OFFSET ?""", (name,name,offset))
         return [dict(row) for row in rows]
+
+
+@router.get("/period-transactions")
+def period_transactions(date_from: date, date_to: date, account: str | None = None,
+                        search: str | None = None, direction: Literal["in", "out"] | None = None,
+                        category: str | None = None, allocated: bool | None = None,
+                        offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500)):
+    """Source bank rows for both legacy reports. Offset counts rows after all filters."""
+    if date_to < date_from:
+        raise HTTPException(422, "Конец периода раньше начала")
+    allocation = {}
+    if allocated is not None:
+        from alloc_map import build
+        result = build(with_transactions=False)
+        if result["degraded"]:
+            raise HTTPException(503, "Карта разноски неполна")
+        allocation = result["map"]
+    clauses = ["t.date BETWEEN ? AND ?"]
+    params = [date_from.isoformat(), date_to.isoformat()]
+    for column, value in (("t.account", account), ("t.direction", direction)):
+        if value is not None:
+            clauses.append(column + "=?")
+            params.append(value)
+    with closing(read_db(FINANCE_DB)) as conn:
+        conn.execute("ATTACH DATABASE ? AS ana", (ANALYTICS_DB.as_uri() + "?mode=ro",))
+        if search:
+            conn.create_function("fold", 1, lambda value: str(value or "").casefold())
+            clauses.append("(instr(fold(t.counterparty),?) OR instr(fold(t.purpose),?))")
+            params.extend([search.casefold()] * 2)
+        grouping = "CASE WHEN c.tx_id IS NOT NULL THEN c.category WHEN t.direction='in' THEN 'income' ELSE 'other' END"
+        if category is not None:
+            clauses.append(grouping + "=?")
+            params.append(category)
+        query = f"""SELECT t.id,t.date,t.account,t.bank,t.direction,t.amount,t.counterparty,t.purpose,
+                    {grouping} category FROM transactions t LEFT JOIN ana.tx_categories c ON c.tx_id=t.id
+                    WHERE {' AND '.join(clauses)} ORDER BY t.date DESC,t.id DESC"""
+        if allocated is None:
+            rows = [dict(row) for row in conn.execute(query + " LIMIT ? OFFSET ?", (*params,limit+1,offset))]
+        else:
+            from itertools import islice
+            matches = (dict(row) for row in conn.execute(query, params)
+                       if bool(allocation.get(f"bank:{row['id']}")) == allocated)
+            rows = list(islice(matches,offset,offset+limit+1))
+    return {"items": rows[:limit], "next_offset": offset+limit if len(rows)>limit else None}

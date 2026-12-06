@@ -95,6 +95,12 @@ class GeneralExpenseUpdate(BaseModel):
     note: Optional[str] = None
 
 
+    expected_amount: Optional[float] = None
+    expected_title: Optional[str] = None
+    expected_purpose: Optional[str] = None
+    expected_supplier: Optional[str] = None
+
+
 class WriteOffIn(BaseModel):
     order_id: str
     amount: Optional[float] = None       # None = списать остаток целиком
@@ -347,12 +353,16 @@ def create_general(body: GeneralExpenseIn):
 @router.patch("/{expense_id}")
 def update_general(expense_id: str, body: GeneralExpenseUpdate):
     patch = body.model_dump(exclude_unset=True)
+    expected = {key[9:]: patch.pop(key) for key in list(patch) if key.startswith("expected_")}
     conn = get_production()
     try:
+        conn.execute("BEGIN IMMEDIATE")
         r = conn.execute("SELECT * FROM expenses WHERE id = ? AND order_id IS NULL", (expense_id,)).fetchone()
         if not r:
             raise HTTPException(status_code=404, detail="Not found")
         cur = dict(r)
+        if any(cur.get(key) != value for key, value in expected.items()):
+            raise HTTPException(409, "Расход изменился после чтения. Обновите карточку.")
 
         def val(key):
             """Переданное поле — из тела (в т.ч. явный null для очистки),
