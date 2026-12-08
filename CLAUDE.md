@@ -1217,6 +1217,22 @@ sudo /bin/cp ig-outreach-logger.zip /opt/firma/frontend/dist/ig-outreach-logger.
 - `~/work/skameyka` и `~/mirror_work` станут symlink на Volume после переноса YOS (пути
   прежние). На 29.10.2026 перенос не сделан: обе ещё на «/», новые выходы — сразу на Volume.
 
+## MCP Фирмы — firma-mcp мой (решение Юры 08.12.2026)
+
+Код — `/opt/ai-os/services/firma_mcp.py` (запись по ACL, файл root), служба `firma-mcp`
+(127.0.0.1:8031 → мой API :8001 с `FIRMA_TOKEN`). Клиенты: Уоррен Баффет (Hermes) и YOS.
+- 🔒 **Изменил Firma API (маршрут, параметр, тело, код ответа) — в том же заходе обнови
+  `firma_mcp.py` и `sudo /bin/systemctl restart firma-mcp`.** MCP вызывает API по строковым
+  путям: переименованная ручка ломает инструмент молча, до первого вызова Баффета.
+- Записи идут через `write_once` с журналом (`$STATE_DIRECTORY/writes.db`): `expected_status`
+  обязан совпадать с кодом маршрута (`status_code=201` у POST → 201), иначе успешная запись
+  читается «исход неизвестен».
+- Проверка — стенд аудита (`docs/mcp_audit_2026-12.md`): модуль грузится
+  `spec_from_file_location` (каталог `services/` не листается), вызовы — `server.call_tool`
+  (прямой вызов функции обходит pydantic), записи перехватываются на `httpx` и сверяются с
+  `/openapi.json`. Dev-копию backend не запускать — смотрит в боевые базы.
+- Логи: `sudo /usr/bin/journalctl -u firma-mcp`; без `FIRMA_MCP_ACCESS` сервер отвечает 401.
+
 ## Операционка — общая память агентов (с 14.08.2026)
 
 Общая лента координации всех агентов (Supabase yos-ops). Большинство задач Юры
