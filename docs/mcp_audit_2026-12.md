@@ -6,7 +6,9 @@
 ## Как проверял
 
 Стенд — `tools/mcp_audit/` (копия; рабочий каталог стенда `/tmp/mcpaudit`):
-- `tok.py` — JWT на сутки из `/opt/firma/backend/.env` (секрет не печатается);
+- `tok.py` — сервисный токен на сутки через `backend/scripts/service_token.py issue`
+  (учтён в `service_tokens`, отзывается по jti); токен — в `/tmp/mcpaudit/token` (0600),
+  в stdout не печатается. После прогона — `service_token.py revoke <jti>`;
 - `run.py <cases.json>` — грузит модуль через `spec_from_file_location`, зовёт инструменты
   через `server.call_tool` (с валидацией pydantic, как у клиента). Все GET идут в живой API;
   все POST/PUT/PATCH/DELETE (кроме `close-preview`, он с откатом) перехватываются на
