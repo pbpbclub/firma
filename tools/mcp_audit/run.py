@@ -54,7 +54,8 @@ async def wo(path,body,expected,**k):
     meth=k.get('method','POST'); t=tmpl('/api/'+path,meth)
     codes=sorted((P.get(t,{}).get(meth.lower(),{}).get('responses') or {}).keys()) if t else []
     ok=[c for c in codes if c.startswith('2')]
-    print(f'   EXPECT {meth} {path[:60]} tool={expected} api={ok}' + ('' if str(expected) in ok else '  !!MISMATCH'))
+    # в LOG, а не print: вызов идёт внутри call_tool, до заголовка «## name» кейса
+    LOG.append(('EXPECT',f'{meth} {path[:60]} tool={expected} api={ok}',[] if str(expected) in ok else ['MISMATCH'],None))
     return await _wo(path,body,expected,**k)
 m.write_once=wo
 CASES=json.load(open(sys.argv[1]))
