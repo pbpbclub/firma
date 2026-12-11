@@ -7,6 +7,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from db import FINANCE_DB, ANALYTICS_DB
+import textsearch
 from privacy import require_owner
 
 router = APIRouter(dependencies=[Depends(require_owner)])
@@ -72,12 +73,18 @@ def contractor_history(name: str = Query(min_length=1), offset: int = Query(0, g
 def period_transactions(date_from: date, date_to: date, account: str | None = None,
                         search: str | None = None, direction: Literal["in", "out"] | None = None,
                         category: str | None = None, allocated: bool | None = None,
-                        offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500)):
-    """Source bank rows for both legacy reports. Offset counts rows after all filters."""
+                        offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=500),
+                        amount_min: float | None = None, amount_max: float | None = None,
+                        with_allocation: bool = False):
+    """Source bank rows for both legacy reports. Offset counts rows after all filters.
+
+    11.12.2026 (MCP find_transactions): amount_min/amount_max; поиск — все слова запроса в
+    контрагенте+назначении без учёта регистра (textsearch); with_allocation — у строки
+    `allocated_to`: подписи карты разноски (alloc_map), пусто = не разнесена."""
     if date_to < date_from:
         raise HTTPException(422, "Конец периода раньше начала")
     allocation = {}
-    if allocated is not None:
+    if allocated is not None or with_allocation:
         from alloc_map import build
         result = build(with_transactions=False)
         if result["degraded"]:
@@ -89,12 +96,17 @@ def period_transactions(date_from: date, date_to: date, account: str | None = No
         if value is not None:
             clauses.append(column + "=?")
             params.append(value)
+    for op, value in ((">=", amount_min), ("<=", amount_max)):
+        if value is not None:
+            clauses.append(f"t.amount {op} ?")
+            params.append(value)
     with closing(read_db(FINANCE_DB)) as conn:
         conn.execute("ATTACH DATABASE ? AS ana", (ANALYTICS_DB.as_uri() + "?mode=ro",))
         if search:
-            conn.create_function("fold", 1, lambda value: str(value or "").casefold())
-            clauses.append("(instr(fold(t.counterparty),?) OR instr(fold(t.purpose),?))")
-            params.extend([search.casefold()] * 2)
+            textsearch.install(conn)
+            cond, toks = textsearch.sql_match(search, ["t.counterparty", "t.purpose"])
+            clauses.append(cond)
+            params.extend(toks)
         grouping = "CASE WHEN c.tx_id IS NOT NULL THEN c.category WHEN t.direction='in' THEN 'income' ELSE 'other' END"
         if category is not None:
             clauses.append(grouping + "=?")
@@ -109,4 +121,8 @@ def period_transactions(date_from: date, date_to: date, account: str | None = No
             matches = (dict(row) for row in conn.execute(query, params)
                        if bool(allocation.get(f"bank:{row['id']}")) == allocated)
             rows = list(islice(matches,offset,offset+limit+1))
-    return {"items": rows[:limit], "next_offset": offset+limit if len(rows)>limit else None}
+    items = rows[:limit]
+    if with_allocation:
+        for row in items:
+            row["allocated_to"] = [entry.get("label") for entry in allocation.get(f"bank:{row['id']}") or []]
+    return {"items": items, "next_offset": offset+limit if len(rows)>limit else None}

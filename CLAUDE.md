@@ -1242,7 +1242,18 @@ sudo /bin/cp ig-outreach-logger.zip /opt/firma/frontend/dist/ig-outreach-logger.
   любом порядке; в SQL — `install(conn)` + `sql_match`). Новый текстовый поиск — через него,
   не через `LIKE`.
 - **Проверка — стенд `tools/mcp_audit/run_view.py`**: пишет ровно то, что видит модель.
-  Старый `run.py` печатал `__cause__` и поэтому скрытых отказов не замечал.
+  Старый `run.py` печатал `__cause__` и поэтому скрытых отказов не замечал. `FIRMA_MCP_PATH` —
+  прогнать черновик до выкатки; реальные поиски агентов — `replay_from_journal.py`.
+- **Набор (P1+P2, 11.12.2026) — 45 инструментов, один вход на вопрос**: `get_order(include=[…])`
+  вместо get_plan_fact/get_estimates/get_order_obligations/get_order_expenses/get_order_context/
+  order_cost_detail; `find_transactions(source, direction, status)` вместо пяти поисков операций;
+  `get_finance_report` += balances/receivables/dds/pl; `personal_finance(view)`;
+  `contractor_history` → `contractor_history_archive`; `allocate_incoming_payment` снят.
+  🔒 Описание у КАЖДОГО параметра (стенд считает пустые) — новый параметр без `description` не
+  добавлять. Мастер — `MasterRef` → `load_master()` (id или имя), клиент — `customer_id_of()`.
+- **Журнал записей**: неизвестный исход (таймаут/5xx) держит бронь, модель снимает её
+  `resolve_unconfirmed_write` после проверки в Фирме. Автор записи — заголовок `X-Firma-Client`
+  (yos, warren…), без него `warren`.
 
 ## Операционка — общая память агентов (с 14.08.2026)
 

@@ -32,7 +32,7 @@ import logging  # noqa: E402
 logging.disable(logging.INFO)
 from pydantic import ValidationError  # noqa: E402
 
-sp = iu.spec_from_file_location("firma_mcp", "/opt/ai-os/services/firma_mcp.py")
+sp = iu.spec_from_file_location("firma_mcp", os.environ.get("FIRMA_MCP_PATH", "/opt/ai-os/services/firma_mcp.py"))
 m = iu.module_from_spec(sp)
 sys.modules["firma_mcp"] = m
 sp.loader.exec_module(m)
