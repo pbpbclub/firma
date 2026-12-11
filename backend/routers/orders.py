@@ -6,6 +6,7 @@ from pydantic import BaseModel
 from typing import Optional, List
 from uuid import uuid4
 from db import get_production, get_zenmoney
+import textsearch
 from auth import get_current_user
 from audit import audit
 from routers.estimates import set_totals
@@ -98,8 +99,12 @@ def list_orders(
             sql += " AND o.activity = ?"
             params.append(activity)
         if search:
-            sql += " AND (o.title LIKE ? OR o.number LIKE ? OR c.name LIKE ?)"
-            params += [f"%{search}%"] * 3
+            # Регистр кириллицы, «×/х/x», слова в любом порядке — textsearch (11.12.2026).
+            textsearch.install(conn)
+            cond, toks = textsearch.sql_match(
+                search, ["o.title", "o.number", "o.brand", "c.name", "c.full_name"])
+            sql += " AND " + cond
+            params += toks
         sql += " GROUP BY o.id ORDER BY o.created_at DESC LIMIT ? OFFSET ?"
         params += [limit, offset]
 

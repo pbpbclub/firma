@@ -19,6 +19,7 @@ from pydantic import BaseModel
 
 from audit import current_actor
 from db import get_production, get_analytics_ro, get_materials
+import textsearch
 
 router = APIRouter()
 
@@ -432,8 +433,10 @@ def list_price_book(search: Optional[str] = None):
         sql = "SELECT * FROM price_book"
         params: list = []
         if search:
-            sql += " WHERE pattern LIKE ? OR title LIKE ?"
-            params = [f"%{search}%"] * 2
+            # Регистр кириллицы, «×/х/x», «1,5/1.5», порядок слов — textsearch (11.12.2026).
+            textsearch.install(conn)
+            cond, params = textsearch.sql_match(search, ["pattern", "title"])
+            sql += " WHERE " + cond
         sql += " ORDER BY updated_at DESC"
         return [dict(r) for r in conn.execute(sql, params).fetchall()]
     finally:

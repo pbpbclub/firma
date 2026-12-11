@@ -12,6 +12,7 @@ from fastapi import APIRouter, Query
 from typing import Optional
 
 from db import get_materials
+import textsearch
 
 router = APIRouter()
 
@@ -51,10 +52,10 @@ def search_materials(q: Optional[str] = None, limit: int = Query(40, le=200)):
     mconn = get_materials()
     try:
         # Cyrillic: SQLite LIKE фолдит только ASCII → фильтруем в Python (каталог небольшой).
+        # Нормализация «×/х/x», «1,5/1.5» и слова в любом порядке — textsearch (11.12.2026).
         rows = mconn.execute("SELECT code, title, unit, mine FROM catalog ORDER BY mine DESC, title").fetchall()
         if q:
-            needle = q.strip().casefold()
-            rows = [r for r in rows if needle in (r["title"] or "").casefold() or needle in (r["code"] or "").casefold()]
+            rows = [r for r in rows if textsearch.matches(q, r["title"], r["code"])]
         rows = rows[:limit]
         out = []
         for r in rows:

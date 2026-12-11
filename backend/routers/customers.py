@@ -3,6 +3,7 @@ from pydantic import BaseModel, EmailStr
 from typing import Optional
 from uuid import uuid4
 from db import get_production, get_finance
+import textsearch
 import os
 import httpx
 
@@ -72,8 +73,12 @@ def list_customers(
         sql = "SELECT * FROM customers WHERE 1=1"
         params = []
         if search:
-            sql += " AND (name LIKE ? OR full_name LIKE ? OR phone LIKE ? OR email LIKE ? OR inn LIKE ? OR contact LIKE ? OR wiki_ref LIKE ? OR finagent_ref LIKE ?)"
-            params += [f"%{search}%"] * 8
+            # Регистр кириллицы и порядок слов — textsearch (11.12.2026).
+            textsearch.install(conn)
+            cond, toks = textsearch.sql_match(search, [
+                "name", "full_name", "phone", "email", "inn", "contact", "wiki_ref", "finagent_ref"])
+            sql += " AND " + cond
+            params += toks
         sql += " ORDER BY name LIMIT ?"
         params.append(limit)
         rows = conn.execute(sql, params).fetchall()

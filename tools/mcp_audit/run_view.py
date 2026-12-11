@@ -146,7 +146,9 @@ async def run_case(name, args):
     writes = [x for x in LOG if x["method"] not in ("GET",)]
     if writes:
         rec["writes"] = writes
-        if rec["outcome"] == "crash" and all(not x["issues"] for x in writes):
+        if rec["outcome"] in ("crash", "tool_error") and all(not x["issues"] for x in writes) \
+                and ("HTTP 418" in (rec.get("model_sees") or "") + (rec.get("cause") or "")
+                     or "bridge intercepted" in (rec.get("model_sees") or "") + (rec.get("cause") or "")):
             rec["outcome"] = "write_ok"
         elif any(x["issues"] for x in writes):
             rec["outcome"] = "write_bad"
