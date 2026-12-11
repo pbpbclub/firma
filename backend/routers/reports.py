@@ -15,10 +15,11 @@ from fastapi.responses import FileResponse
 import cards
 from db import get_finance, get_production
 
-from routers import period_accounts
+from routers import period_accounts, segment_report
 
 router = APIRouter()
 router.include_router(period_accounts.router)
+router.include_router(segment_report.router)
 logger = logging.getLogger(__name__)
 
 MONTHS_RU = ["январь", "февраль", "март", "апрель", "май", "июнь", "июль",

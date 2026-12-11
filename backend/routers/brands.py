@@ -2,6 +2,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from typing import Optional
 from db import get_production
+from segments import brand_canon
 import uuid
 
 router = APIRouter()
@@ -42,7 +43,7 @@ def list_brands():
 
 @router.post("")
 def create_brand(body: BrandCreate):
-    name = (body.name or "").strip()
+    name = brand_canon(body.name) or ""   # «MeRA» → канон «MèRA», дубль не заведётся
     if not name:
         raise HTTPException(status_code=400, detail="name required")
     conn = get_production()
@@ -72,6 +73,8 @@ def update_brand(brand_id: str, body: BrandUpdate):
         if not existing:
             raise HTTPException(status_code=404, detail="Not found")
         fields = body.model_dump(exclude_unset=True)   # присланный null очищает поле
+        if fields.get("name") is not None:
+            fields["name"] = brand_canon(fields["name"])
         if fields:
             set_clause = ", ".join(f"{k} = ?" for k in fields)
             conn.execute(f"UPDATE brands SET {set_clause} WHERE id = ?", list(fields.values()) + [brand_id])

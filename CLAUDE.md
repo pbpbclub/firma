@@ -320,6 +320,27 @@ Claude на маке Юры; будут другие люди/агенты/пл�
   период по `expense_date`. 🔒 Ключ — `expenses.supplier='Профи.ру'`, не название строки;
   считаются только расходы Фирмы (личные карты — после разноски фин-агентом).
 
+### 🧭 Направления бизнеса: activity × brand → сегмент (ТЗ Баффета 11.12.2026)
+
+- 🔒 **Бренд — канон `MèRA`** (`backend/segments.py::brand_canon`): MeRA/Mera/mera/MÈRA → `MèRA`,
+  регистр pbpb → `pbpb`. Справочник `brands` переименован миграцией `ensure_brand_canon`
+  (id прежний), строки orders/estimate_items/catalog_items сведены. Запись бренда в заказ —
+  только через `orders._check_brand` (канон + справочник); фильтр `?brand=` тоже канонизирует.
+- **Сегмент выводится, не хранится** (`segment_of`): transit = activity transit; production+MèRA
+  `mera_production`; production+pbpb `pbpb_catalog`; design+MèRA `mera_design`; прочее —
+  `unclassified` (видно отдельно, не растворяется).
+- `PATCH /orders/{id}/classification {activity?, brand?, expected:{activity, brand}}` и
+  `PATCH /orders/{id}/terms {price_plan?, discount?, discount_note?, expected:{price_plan, discount}}` —
+  409 `classification_changed`/`terms_changed` с `current`, `audit`, ответ — карточка (`segment`,
+  `revenue`, `paid`, `debt`). Цена заказа с живой сметой — 409 `price_from_estimate` (правится смета).
+  MCP: `update_order_classification`, `update_order_terms`.
+- `GET /api/reports/segments?date_from&date_to&view=pnl|dds&group_by=segment|activity|brand&activity&brand&segment`
+  (`routers/segment_report.py`, методика — полем `method`): доход — платежи по дате, расход — расходы
+  по дате, непокрытые оплаченные обязательства без даты — `undated_paid_obligations`; дебиторка/
+  обязательства/число заказов — снимок; транзит вне `operating`. MCP: `get_finance_report`
+  `report=segments` или dds/pl с `group_by`/фильтрами (без них dds/pl — прежние банковские).
+- `by_brand`: бренд в канон, у строки `rule` — правило попадания.
+
 ### 🌍 Валютный замок и личный заграничный контур (22.09.2026)
 
 Подключены карты Райффайзена (`Mir Cashback Card`, ₽) и Bank of Georgia (три счёта:

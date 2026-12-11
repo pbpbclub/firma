@@ -647,7 +647,7 @@ def ensure_work_types_schema():
 
 _SEED_BRANDS = [
     {
-        "name": "MeRA", "color": "#2E6DA4", "sort_order": 0,
+        "name": "MèRA", "color": "#2E6DA4", "sort_order": 0,   # канон, segments.MERA
         # Подпись бренда — канон Юры от 07.08.2026 (вики фин-агента, Глоссарий).
         # «изделия из металла на заказ» / «индивидуальное производство» не используем.
         "description": "Mera · проектное производство. Металлокаркас: сварка, гибка, порошковая покраска, нержавейка — по чертежам и сметам. Клиенты: рестораны, кафе, дизайнеры, компании.",
@@ -719,6 +719,50 @@ def normalize_catalog_brands():
                AND brand NOT IN (SELECT name FROM brands)
                AND EXISTS (SELECT 1 FROM brands b WHERE lower(b.name) = lower(catalog_items.brand))
         """)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def ensure_brand_canon():
+    """Канон бренда (ТЗ Баффета 11.12.2026): любые варианты Mera → «MèRA».
+
+    Было: справочник brands звал бренд «MeRA», в заказах жили и «MeRA», и «MèRA»
+    (последние — без brand_id: NOCASE диакритику не сворачивает), by_brand раздваивал
+    бренд. Переименовываем запись справочника (id прежний — связи brand_id целы),
+    приводим строки orders/estimate_items/catalog_items через segments.brand_canon и
+    добиваем brand_id. Только строки-дубли бренда: activity и прочее не трогаем.
+    Идемпотентно: второй прогон ничего не находит."""
+    from segments import brand_canon, MERA
+    conn = get_production()
+    try:
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if "brands" not in tables:
+            return
+        rows = conn.execute("SELECT id, name FROM brands").fetchall()
+        canon_row = next((r for r in rows if r["name"] == MERA), None)
+        for r in rows:
+            if r["name"] != MERA and brand_canon(r["name"]) == MERA:
+                if canon_row is None:
+                    conn.execute("UPDATE brands SET name = ? WHERE id = ?", (MERA, r["id"]))
+                    canon_row = {"id": r["id"], "name": MERA}
+                elif "orders" in tables:
+                    # два справочных дубля: связи на канонический, дубль убираем
+                    conn.execute("UPDATE orders SET brand_id = ? WHERE brand_id = ?", (canon_row["id"], r["id"]))
+                    conn.execute("DELETE FROM brands WHERE id = ?", (r["id"],))
+        for t in ("orders", "estimate_items", "catalog_items"):
+            if t not in tables:
+                continue
+            if "brand" not in {c[1] for c in conn.execute(f"PRAGMA table_info({t})")}:
+                continue
+            for (val,) in conn.execute(f"SELECT DISTINCT brand FROM {t} WHERE brand IS NOT NULL").fetchall():
+                canon = brand_canon(val)
+                if canon != val:
+                    conn.execute(f"UPDATE {t} SET brand = ? WHERE brand = ?", (canon, val))
+        if "orders" in tables and "brand_id" in {c[1] for c in conn.execute("PRAGMA table_info(orders)")}:
+            conn.execute("""UPDATE orders SET brand_id = (SELECT b.id FROM brands b WHERE b.name = orders.brand)
+                             WHERE brand IS NOT NULL AND brand_id IS NULL
+                               AND EXISTS (SELECT 1 FROM brands b WHERE b.name = orders.brand)""")
         conn.commit()
     finally:
         conn.close()

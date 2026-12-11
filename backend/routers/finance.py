@@ -720,10 +720,16 @@ def finance_by_brand(split_design: bool = Query(False, description="проект
         NO_BRAND = "Без бренда"
         agg: dict = {}
 
+        from segments import brand_canon
+
         def key(row):
+            # Методика (прозрачно, ТЗ Баффета 11.12.2026): бренд — в канон (MeRA → MèRA,
+            # иначе бренд раздваивался); при split_design ВСЕ заказы activity=design —
+            # строка «Проектные работы» независимо от бренда. Сегменты activity×brand —
+            # GET /api/reports/segments.
             if split_design and (row["activity"] or "") == "design":
                 return DESIGN_ROW
-            return row["brand"]
+            return brand_canon(row["brand"])
 
         def slot(brand):
             b = brand or NO_BRAND
@@ -793,7 +799,10 @@ def finance_by_brand(split_design: bool = Query(False, description="проект
             v["activity"] = None
             if b == DESIGN_ROW:
                 v["activity"] = "design"
-                v["color"] = "#6B6355"   # не бренд — нейтральный, чтобы не спорить с оранжевым MeRA
+                v["color"] = "#6B6355"   # не бренд — нейтральный, чтобы не спорить с оранжевым MèRA
+            v["rule"] = ("activity=design, любой бренд" if b == DESIGN_ROW
+                         else ("brand пуст" if b == NO_BRAND else
+                               f"brand={b}" + (", кроме activity=design" if split_design else "")))
             result.append(v)
         # бренды с движением/планом вперёд, «Без бренда» в конец
         result.sort(key=lambda x: (x["brand"] == NO_BRAND, -(x["income"] + x["price_plan"])))

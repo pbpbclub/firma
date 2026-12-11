@@ -66,7 +66,7 @@ export function EditableText({
   );
 }
 
-// ── Бренд (MeRA / pbpb / Транзит), value=null → «—» ───────────────────────────
+// ── Бренд (MèRA / pbpb / Транзит), value=null → «—» ───────────────────────────
 export function BrandSelect({ value, onChange }: {
   value: string | null;
   onChange: (b: string | null) => void;

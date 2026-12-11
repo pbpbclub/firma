@@ -30,6 +30,7 @@ const RAL_PALETTE = [
 // Логотипы брендов (статика из public/brands, те же файлы, что финагент вставляет
 // в счета/КП). Ключ — точное brands.name. Нет в карте → без логотипа (Транзит).
 const BRAND_LOGOS: Record<string, string> = {
+  "MèRA": "/brands/mera.png",
   "MeRA": "/brands/mera.png",
   "pbpb": "/brands/pbpb.png",
 };

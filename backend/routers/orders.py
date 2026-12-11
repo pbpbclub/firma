@@ -9,6 +9,7 @@ from db import get_production, get_zenmoney
 import textsearch
 from auth import get_current_user
 from audit import audit
+from segments import brand_canon, segment_of, MERA, PBPB
 from routers.estimates import set_totals
 
 router = APIRouter()
@@ -94,7 +95,7 @@ def list_orders(
                 params += statuses
         if brand:
             sql += " AND o.brand = ?"
-            params.append(brand)
+            params.append(brand_canon(brand))   # «MeRA» находит MèRA
         if activity:
             sql += " AND o.activity = ?"
             params.append(activity)
@@ -1669,7 +1670,15 @@ def _valid_brands(conn) -> set:
     try:
         return {r["name"] for r in conn.execute("SELECT name FROM brands").fetchall()}
     except Exception:
-        return {"MeRA", "pbpb", "Транзит"}
+        return {MERA, PBPB, "Транзит"}
+
+
+def _check_brand(conn, value):
+    """Бренд на запись: канон (MeRA/mera → MèRA) + проверка по справочнику. None — без бренда."""
+    val = brand_canon(value)
+    if val is not None and val not in _valid_brands(conn):
+        raise HTTPException(status_code=400, detail=f"Invalid brand: {value}; known: {', '.join(sorted(_valid_brands(conn)))}")
+    return val
 
 
 class BrandUpdate(BaseModel):
@@ -1678,15 +1687,9 @@ class BrandUpdate(BaseModel):
 
 @router.patch("/{order_id}/brand")
 def update_brand(order_id: str, body: BrandUpdate):
-    conn0 = get_production()
-    try:
-        valid = _valid_brands(conn0)
-    finally:
-        conn0.close()
-    if body.brand is not None and body.brand not in valid:
-        raise HTTPException(status_code=400, detail=f"Invalid brand: {body.brand}")
     conn = get_production()
     try:
+        body.brand = _check_brand(conn, body.brand)
         r = conn.execute("SELECT id FROM orders WHERE id = ? OR number = ?", (order_id, order_id)).fetchone()
         if not r:
             raise HTTPException(status_code=404, detail="Not found")
@@ -1695,6 +1698,129 @@ def update_brand(order_id: str, body: BrandUpdate):
             "updated_at = datetime('now') WHERE id = ?", (body.brand, body.brand, r["id"]))
         conn.commit()
         return {"ok": True, "brand": body.brand}
+    finally:
+        conn.close()
+
+
+def _order_card(conn, oid: str) -> dict:
+    """Короткая карточка заказа после правки классификации/условий: деньги — из _margin."""
+    o = conn.execute("SELECT * FROM orders WHERE id = ?", (oid,)).fetchone()
+    m = _margin(conn, oid, o["price_plan"], o["cost_plan"])
+    paid = conn.execute("SELECT COALESCE(SUM(amount),0) FROM payments WHERE order_id = ?", (oid,)).fetchone()[0]
+    return {"id": o["id"], "number": o["number"], "title": o["title"], "status": o["status"],
+            "activity": o["activity"], "brand": o["brand"],
+            "segment": segment_of(o["activity"], o["brand"]),
+            "price_plan": o["price_plan"], "discount": o["discount"], "discount_note": o["discount_note"],
+            "revenue": m["revenue"], "paid": round(paid or 0, 2),
+            "debt": round((m["revenue"] or 0) - (paid or 0), 2), "updated_at": o["updated_at"]}
+
+
+class ClassificationExpected(BaseModel):
+    activity: Optional[str]
+    brand: Optional[str]
+
+
+class ClassificationPatch(BaseModel):
+    """Правка вида деятельности/бренда с защитой от гонки (ТЗ Баффета 11.12.2026).
+    Поле не прислано — не меняется; brand=null — снять бренд. `expected` обязателен."""
+    activity: Optional[str] = None
+    brand: Optional[str] = None
+    expected: ClassificationExpected
+
+
+@router.patch("/{order_id}/classification")
+def patch_classification(order_id: str, body: ClassificationPatch):
+    sent = body.model_fields_set - {"expected"}
+    if not sent:
+        raise HTTPException(status_code=400, detail="Нечего менять: передай activity и/или brand")
+    conn = get_production()
+    try:
+        r = conn.execute("SELECT * FROM orders WHERE id = ? OR number = ?", (order_id, order_id)).fetchone()
+        if not r:
+            raise HTTPException(status_code=404, detail="Not found")
+        exp_brand = brand_canon(body.expected.brand)
+        if (r["activity"] or "production") != (body.expected.activity or "production") \
+                or brand_canon(r["brand"]) != exp_brand:
+            raise HTTPException(status_code=409, detail={
+                "code": "classification_changed",
+                "current": {"activity": r["activity"], "brand": r["brand"]},
+                "message": "Классификация заказа уже другая. Перечитай заказ и повтори с актуальными expected"})
+        new = {"activity": r["activity"], "brand": r["brand"]}
+        if "activity" in sent:
+            if body.activity is None:
+                raise HTTPException(status_code=400, detail="activity не может быть пустым")
+            new["activity"] = _check_activity(conn, body.activity)
+        if "brand" in sent:
+            new["brand"] = _check_brand(conn, body.brand)
+        changed = [k for k in ("activity", "brand") if new[k] != r[k]]
+        if changed:
+            conn.execute(
+                "UPDATE orders SET activity = ?, brand = ?, "
+                "brand_id = (SELECT id FROM brands WHERE name = ?), updated_at = datetime('now') WHERE id = ?",
+                (new["activity"], new["brand"], new["brand"], r["id"]))
+            audit(conn, "order", r["id"], "update",
+                  f"«{r['title']}»: классификация "
+                  + ", ".join(f"{k} {r[k] or '—'} → {new[k] or '—'}" for k in changed)
+                  + f" (сегмент {segment_of(r['activity'], r['brand'])} → {segment_of(new['activity'], new['brand'])})",
+                  before_row=r)
+            conn.commit()
+        return {"ok": True, "changed": changed, "order": _order_card(conn, r["id"])}
+    finally:
+        conn.close()
+
+
+class TermsExpected(BaseModel):
+    price_plan: float
+    discount: float = 0
+
+
+class TermsPatch(BaseModel):
+    """Цена и скидка заказа с защитой от гонки. Не прислано — не меняется."""
+    price_plan: Optional[float] = None
+    discount: Optional[float] = None
+    discount_note: Optional[str] = None
+    expected: TermsExpected
+
+
+@router.patch("/{order_id}/terms")
+def patch_terms(order_id: str, body: TermsPatch):
+    sent = body.model_fields_set - {"expected"}
+    if not sent:
+        raise HTTPException(status_code=400, detail="Нечего менять: передай price_plan, discount или discount_note")
+    for k in ("price_plan", "discount"):
+        v = getattr(body, k)
+        if k in sent and (v is None or v < 0):
+            raise HTTPException(status_code=400, detail=f"{k} должен быть числом ≥ 0")
+    conn = get_production()
+    try:
+        r = conn.execute("SELECT * FROM orders WHERE id = ? OR number = ?", (order_id, order_id)).fetchone()
+        if not r:
+            raise HTTPException(status_code=404, detail="Not found")
+        if abs((r["price_plan"] or 0) - body.expected.price_plan) > 0.005 \
+                or abs((r["discount"] or 0) - body.expected.discount) > 0.005:
+            raise HTTPException(status_code=409, detail={
+                "code": "terms_changed",
+                "current": {"price_plan": r["price_plan"] or 0, "discount": r["discount"] or 0},
+                "message": "Цена или скидка заказа уже другие. Перечитай заказ и повтори с актуальными expected"})
+        if "price_plan" in sent:
+            est = _active_set(conn, r["id"])
+            if est is not None and (est["status"] == "approved" or set_totals(conn, est["id"])["price"] > 0):
+                # Цена заказа с живой сметой берётся из сметы (_margin): правка поля была бы
+                # молча перетёрта при approve либо не видна вовсе. Править смету.
+                raise HTTPException(status_code=409, detail={
+                    "code": "price_from_estimate", "set_id": est["id"], "set_status": est["status"],
+                    "message": "Цена этого заказа считается по смете — правь смету, а не цену заказа"})
+        new = {k: getattr(body, k) for k in sent}
+        changed = [k for k, v in new.items() if (r[k] or (0 if k != "discount_note" else None)) != v]
+        if changed:
+            conn.execute(
+                f"UPDATE orders SET {', '.join(f'{k} = ?' for k in changed)}, updated_at = datetime('now') WHERE id = ?",
+                [new[k] for k in changed] + [r["id"]])
+            audit(conn, "order", r["id"], "update",
+                  f"«{r['title']}»: условия " + ", ".join(f"{k} {r[k]} → {new[k]}" for k in changed),
+                  before_row=r)
+            conn.commit()
+        return {"ok": True, "changed": changed, "order": _order_card(conn, r["id"])}
     finally:
         conn.close()
 
@@ -1728,8 +1854,8 @@ async def update_order(order_id: str, body: dict = Body(...)):
                 raise HTTPException(status_code=400, detail=f"Invalid priority: {val}")
             if key == "status":
                 continue   # уже применён выше вместе с закрытием обязательств
-            if key == "brand" and val is not None and val not in _valid_brands(conn):
-                raise HTTPException(status_code=400, detail=f"Invalid brand: {val}")
+            if key == "brand":
+                val = _check_brand(conn, val)
             if key == "title" and val is not None:
                 val = val.strip()
             fields.append(f"{key} = ?")
@@ -1817,6 +1943,7 @@ async def create_order(body: dict = Body(...), user=Depends(get_current_user)):
         number = f"ORD-{max_num + 1:03d}"
 
         activity = _check_activity(conn, body.get("activity") or "production")
+        brand = _check_brand(conn, body.get("brand"))
         new_id = str(uuid4())
         conn.execute(
             """INSERT INTO orders (id, number, title, status, priority, deadline, customer_id, brand, brand_id, activity, created_at)
@@ -1828,8 +1955,8 @@ async def create_order(body: dict = Body(...), user=Depends(get_current_user)):
                 body.get("priority", "normal"),
                 body.get("deadline") or None,
                 body.get("customer_id") or None,
-                body.get("brand") or None,
-                body.get("brand") or None,
+                brand,
+                brand,
                 activity,
             ),
         )

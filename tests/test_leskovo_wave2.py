@@ -234,7 +234,7 @@ class TestBrandId:
         conn = db.get_production()
         try:
             conn.execute("ALTER TABLE orders DROP COLUMN brand_id")
-            conn.execute("INSERT INTO orders (id, number, title, brand) VALUES ('o-1','ORD-901','Т','MeRA')")
+            conn.execute("INSERT INTO orders (id, number, title, brand) VALUES ('o-1','ORD-901','Т','MèRA')")
             conn.commit()
         finally:
             conn.close()
@@ -242,7 +242,7 @@ class TestBrandId:
         conn = db.get_production()
         try:
             bid = conn.execute("SELECT brand_id FROM orders WHERE id='o-1'").fetchone()[0]
-            mera = conn.execute("SELECT id FROM brands WHERE name='MeRA'").fetchone()[0]
+            mera = conn.execute("SELECT id FROM brands WHERE name='MèRA'").fetchone()[0]
         finally:
             conn.close()
         assert bid == mera

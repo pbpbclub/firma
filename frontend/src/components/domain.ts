@@ -2,7 +2,7 @@
 // OrdersV2/OrderDetail/ui/Selects — при изменении статусов/брендов править только здесь.
 
 export const BRANDS: { value: string; color: string }[] = [
-  { value: "MeRA",    color: "#2E6DA4" },
+  { value: "MèRA",    color: "#2E6DA4" },
   { value: "pbpb",    color: "#7B4F9E" },
   { value: "Транзит", color: "#3D8C6B" },
 ];
