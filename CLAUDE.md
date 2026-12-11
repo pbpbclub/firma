@@ -1249,6 +1249,8 @@ sudo /bin/cp ig-outreach-logger.zip /opt/firma/frontend/dist/ig-outreach-logger.
   order_cost_detail; `find_transactions(source, direction, status)` вместо пяти поисков операций;
   `get_finance_report` += balances/receivables/dds/pl; `personal_finance(view)`;
   `contractor_history` → `contractor_history_archive`; `allocate_incoming_payment` снят.
+  Ошибочный платёж клиента — `preview_delete_customer_payment` → `delete_customer_payment` (ключ
+  предпросмотра; платёж из групповой разноски банка — только откатом группы целиком).
   🔒 Описание у КАЖДОГО параметра (стенд считает пустые) — новый параметр без `description` не
   добавлять. Мастер — `MasterRef` → `load_master()` (id или имя), клиент — `customer_id_of()`.
 - **Журнал записей**: неизвестный исход (таймаут/5xx) держит бронь, модель снимает её
