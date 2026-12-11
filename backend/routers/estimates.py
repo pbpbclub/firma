@@ -928,6 +928,91 @@ def delete_set(set_id: str):
         conn.close()
 
 
+class VoidExpected(BaseModel):
+    order_id: str
+    status: Literal["draft"] = "draft"
+    updated_at: Optional[str] = None
+
+
+class VoidIn(BaseModel):
+    expected: VoidExpected
+    reason: Optional[str] = None
+
+
+@router.post("/sets/{set_id}/void")
+def void_draft_set(set_id: str, body: VoidIn):
+    """Аннулировать ошибочный ЧЕРНОВИК сметы целиком (ТЗ Баффета 11.12.2026, ORD-107).
+
+    В отличие от голого DELETE: сверяет expected (заказ, статус, updated_at — гонка),
+    отказывает, если на смете есть обязательства, или если это последняя смета заказа,
+    а по заказу уже шли деньги (платежи/расходы) — план обнулится под живыми деньгами.
+    Пересчитывает план заказа (`_resync_order_plan`: смет не осталось → цена/себестоимость 0)
+    и пишет снимок сметы в audit_log (сущность estimate, action delete → история заказа)."""
+    conn = get_production()
+    try:
+        s = conn.execute("SELECT * FROM estimate_sets WHERE id = ?", (set_id,)).fetchone()
+        if not s:
+            raise HTTPException(status_code=404, detail="Not found")
+        exp = body.expected
+        if s["order_id"] != exp.order_id or s["status"] != exp.status \
+                or (exp.updated_at is not None and s["updated_at"] != exp.updated_at):
+            raise HTTPException(status_code=409, detail={
+                "code": "estimate_changed",
+                "current": {"order_id": s["order_id"], "status": s["status"], "updated_at": s["updated_at"]},
+                "message": "Смета уже не та, что ожидалась. Перечитай заказ и повтори с актуальными expected"})
+        if s["status"] != "draft":
+            raise HTTPException(status_code=409, detail={
+                "code": "estimate_not_draft", "current": {"status": s["status"]},
+                "message": "Аннулировать можно только черновик. Утверждённую — сначала unapprove"})
+        creds = conn.execute(
+            """SELECT id, name, total, paid, status FROM creditors
+               WHERE estimate_item_id IN (SELECT id FROM estimate_items WHERE set_id = ?)
+                  OR estimate_line_id IN (SELECT el.id FROM estimate_lines el
+                                          JOIN estimate_items ei ON ei.id = el.item_id
+                                          WHERE ei.set_id = ?)""", (set_id, set_id)).fetchall()
+        if creds:
+            raise HTTPException(status_code=409, detail={
+                "code": "estimate_has_obligations", "obligations": [dict(c) for c in creds],
+                "message": "По смете созданы обязательства — сначала разберись с ними (закрыть/удалить)"})
+        others = conn.execute("SELECT COUNT(*) FROM estimate_sets WHERE order_id = ? AND id != ?",
+                              (s["order_id"], set_id)).fetchone()[0]
+        if not others:
+            pay = conn.execute("SELECT COUNT(*), COALESCE(SUM(amount),0) FROM payments WHERE order_id = ?",
+                               (s["order_id"],)).fetchone()
+            exp_ = conn.execute("SELECT COUNT(*), COALESCE(SUM(amount),0) FROM expenses WHERE order_id = ?",
+                                (s["order_id"],)).fetchone()
+            if pay[0] or exp_[0]:
+                raise HTTPException(status_code=409, detail={
+                    "code": "order_has_money",
+                    "payments": {"count": pay[0], "sum": pay[1]}, "expenses": {"count": exp_[0], "sum": exp_[1]},
+                    "message": "Это последняя смета заказа, а по нему уже есть платежи/расходы — "
+                               "план обнулится под живыми деньгами. Решение — за Юрой"})
+        items = conn.execute("SELECT id FROM estimate_items WHERE set_id = ?", (set_id,)).fetchall()
+        n_lines = conn.execute(
+            "SELECT COUNT(*) FROM estimate_lines WHERE item_id IN (SELECT id FROM estimate_items WHERE set_id = ?)",
+            (set_id,)).fetchone()[0]
+        from routers.media import media_files_of, unlink_files
+        files = media_files_of(conn, estimate_item_ids=[i["id"] for i in items])
+        conn.execute("DELETE FROM estimate_lines WHERE item_id IN (SELECT id FROM estimate_items WHERE set_id = ?)",
+                     (set_id,))
+        conn.execute("DELETE FROM estimate_items WHERE set_id = ?", (set_id,))
+        conn.execute("DELETE FROM estimate_sets WHERE id = ?", (set_id,))
+        plan = _resync_order_plan(conn, s["order_id"])
+        audit(conn, "estimate", set_id, "delete",
+              f"Аннулирован черновик сметы «{s['title'] or '—'}» ({len(items)} поз., {n_lines} стр.)"
+              + (f": {body.reason}" if body.reason else "")
+              + f"; план заказа {plan['price_before']:g}/{plan['cost_before']:g} → "
+                f"{plan['price_after']:g}/{plan['cost_after']:g}",
+              before_row=s)
+        conn.commit()
+        unlink_files(files)
+        from routers.orders import _order_card
+        return {"ok": True, "voided": set_id, "items": len(items), "lines": n_lines,
+                "plan": plan, "order": _order_card(conn, s["order_id"])}
+    finally:
+        conn.close()
+
+
 @router.post("/sets/{set_id}/new-version")
 def new_set_version(set_id: str):
     """Новая редактируемая версия сметы: полная копия (позиции + строки) в статусе draft.

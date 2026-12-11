@@ -1304,6 +1304,11 @@ sudo /bin/cp ig-outreach-logger.zip /opt/firma/frontend/dist/ig-outreach-logger.
   `{title?, price?, cost?, note?, expected:{price, cost, title?}}`: меняет только присланное,
   расхождение с expected — 409 `extra_changed` с `current`; след — `audit_log` сущностью
   `order` (ветки `extra` в `/timeline` нет). PUT остался для формы UI.
+- **Аннулировать ошибочный черновик сметы — `void_draft_estimate`** (11.12.2026, ORD-107) →
+  `POST /estimates/sets/{id}/void {expected:{order_id, status:"draft", updated_at}, reason}`:
+  409 `estimate_changed` | `estimate_not_draft` | `estimate_has_obligations` | `order_has_money`
+  (последняя смета, а по заказу были платежи/расходы); план — `_resync_order_plan` (смет нет → 0),
+  снимок сметы — `audit_log` (estimate/delete → история заказа). Голый `DELETE /sets/{id}` — для UI.
 - **Журнал записей**: неизвестный исход (таймаут/5xx) держит бронь, модель снимает её
   `resolve_unconfirmed_write` после проверки в Фирме. Автор записи — заголовок `X-Firma-Client`
   (yos, warren…), без него `warren`.
