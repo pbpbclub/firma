@@ -548,8 +548,10 @@ third_party`) и в `zenmoney.report/cashflow` (`third_party.own_legs`). API (re
   `zm_unmerged`) не прячет — `skipped/referenced` в отчёт.
 - `GET /api/zenmoney/merge-repairs` (owner), выключатель `PUT|DELETE …/{tx_id}/keep`
   (`zm_merge_keep`). UI — `components/money/MergeRepairs.tsx` (плашка над лентой «Личных»,
-  приписка в строке). Фин-агент читает zenmoney.db напрямую — ремонт ему передан
-  через `handoff`, источник правды — эта ручка, своей копии правила не заводить.
+  приписка в строке). MCP: всё ZenMoney идёт через API (уже исправлено), список —
+  `personal_finance(view="merge_repairs")`. Старые `weekly_report.py` / `zm_reconcile.py`
+  фин-агента (root, /opt/fin-agent) читают zenmoney.db напрямую и ремонта НЕ видят —
+  задача YOS; источник правды — эта ручка, своей копии правила не заводить.
 
 **Полный пересинк ZenMoney** — `scripts/resync_zenmoney.py` (по умолчанию проверка,
 пишет только с `--apply`). Единственная разрешённая Юрой запись в чужую базу: ровно
