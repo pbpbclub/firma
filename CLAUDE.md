@@ -549,9 +549,11 @@ third_party`) и в `zenmoney.report/cashflow` (`third_party.own_legs`). API (re
 - `GET /api/zenmoney/merge-repairs` (owner), выключатель `PUT|DELETE …/{tx_id}/keep`
   (`zm_merge_keep`). UI — `components/money/MergeRepairs.tsx` (плашка над лентой «Личных»,
   приписка в строке). MCP: всё ZenMoney идёт через API (уже исправлено), список —
-  `personal_finance(view="merge_repairs")`. Старые `weekly_report.py` / `zm_reconcile.py`
-  фин-агента (root, /opt/fin-agent) читают zenmoney.db напрямую и ремонта НЕ видят —
-  задача YOS; источник правды — эта ручка, своей копии правила не заводить.
+  `personal_finance(view="merge_repairs")`. Скрипты фин-агента, читающие zenmoney.db
+  напрямую (`weekly_report.py::_ro`, `zm_reconcile.py::zm`), накладывают те же правки
+  через `/opt/fin-agent/tools/zm_fix.py` ← `GET …/merge-repairs?fixes=1` (11.12.2026, по
+  поручению Юры). 🔒 Детектор один — здесь; там только наложение готовых строк. Меняешь
+  форму `fixes` или колонки представления — правь и `zm_fix.py` (root, `sudo -n /bin/cp`).
 
 **Полный пересинк ZenMoney** — `scripts/resync_zenmoney.py` (по умолчанию проверка,
 пишет только с `--apply`). Единственная разрешённая Юрой запись в чужую базу: ровно

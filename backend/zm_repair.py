@@ -318,6 +318,18 @@ def busy() -> bool:
     return getattr(_local, "busy", False)
 
 
+def applied_fixes(reps) -> dict[str, dict]:
+    """{tx_id: {колонка: значение, "repair": код}} по применённым ремонтам — то, что
+    накладывается на строки. Тот же набор отдаёт API (`merge-repairs?fixes=1`) для
+    скриптов фин-агента: правило одно, они только накладывают готовые правки."""
+    fixes: dict = {}
+    for rep in reps:
+        if rep.get("status") == "applied":
+            for tx_id, f in rep["fixes"].items():
+                fixes.setdefault(tx_id, {}).update(f)
+    return fixes
+
+
 def install(conn):
     """Перекрыть `zm_transactions` исправленным представлением. Не вышло — сырое
     соединение и предупреждение в лог: экраны не должны падать из-за ремонта."""
@@ -327,11 +339,7 @@ def install(conn):
         cols = [r[1] for r in conn.execute("PRAGMA main.table_info(zm_transactions)")]
         if not cols:
             return conn
-        fixes: dict = {}
-        for rep in current(conn):
-            if rep.get("status") == "applied":
-                for tx_id, f in rep["fixes"].items():
-                    fixes.setdefault(tx_id, {}).update(f)
+        fixes = applied_fixes(current(conn))
         fcols = [c for c in _FIX_COLS if c in cols]
         conn.execute("DROP VIEW IF EXISTS temp.zm_transactions")
         conn.execute("DROP TABLE IF EXISTS temp.zm_fix")

@@ -686,13 +686,18 @@ class MergeKeepBody(BaseModel):
 
 
 @router.get("/merge-repairs")
-def merge_repairs(user=Depends(require_owner)):
+def merge_repairs(fixes: bool = False, user=Depends(require_owner)):
     """Что исправлено на чтении: ZenMoney склеил в перевод не ту операцию
     (`wrong_pair`) или две чужие операции (`false_transfer`).
 
     `status`: `applied` — данные Фирмы читаются исправленными; `skipped` —
     `reason` `keep` (выключено вручную) или `referenced` (на строку, которую
-    ремонт спрятал бы, уже стоит запись Фирмы — решать человеку)."""
+    ремонт спрятал бы, уже стоит запись Фирмы — решать человеку).
+
+    `fixes=1` — плюс построчные правки `[{id, repair, deleted?, income?, …}]`, готовые
+    к наложению на `zm_transactions`: так их применяют скрипты фин-агента, читающие
+    zenmoney.db напрямую (`weekly_report.py`, `zm_reconcile.py`). Своё правило там не
+    заводится — только наложение."""
     import zm_repair
     conn = get_zenmoney(repair=False)
     try:
@@ -704,11 +709,14 @@ def merge_repairs(user=Depends(require_owner)):
         d = {k: v for k, v in r.items() if k != "fixes"}
         d["label"] = zm_repair.LABELS[r["kind"]]
         items.append(d)
-    return {
+    out = {
         "items": items,
         "applied": sum(1 for r in items if r["status"] == "applied"),
         "skipped": sum(1 for r in items if r["status"] == "skipped"),
     }
+    if fixes:
+        out["fixes"] = [{"id": tx_id, **f} for tx_id, f in zm_repair.applied_fixes(reps).items()]
+    return out
 
 
 @router.put("/merge-repairs/{tx_id}/keep")

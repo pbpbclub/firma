@@ -191,3 +191,15 @@ def test_broken_repair_falls_back_to_raw(zm, monkeypatch):
     finally:
         c.close()
     assert "self1" in ids and "prun" not in ids
+
+
+def test_api_fixes_for_fin_agent(zm):
+    """`merge-repairs?fixes=1` — готовые построчные правки для скриптов фин-агента."""
+    from routers.zenmoney import merge_repairs
+    zm.invalidate()
+    out = merge_repairs(fixes=True, user=None)
+    by_id = {f["id"]: f for f in out["fixes"]}
+    assert by_id["prun"] == {"id": "prun", "deleted": 0, "repair": "wrong_pair"}
+    assert by_id["self1"]["deleted"] == 1
+    assert by_id["t2"]["outcome_account"] == "Black"
+    assert "fixes" not in merge_repairs(fixes=False, user=None)
