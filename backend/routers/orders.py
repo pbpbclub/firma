@@ -2211,6 +2211,84 @@ def update_extra(order_id: str, extra_id: str, body: ExtraIn):
         conn.close()
 
 
+class ExtraExpected(BaseModel):
+    title: Optional[str] = None
+    price: Optional[float] = None
+    cost: Optional[float] = None
+
+
+class ExtraPatch(BaseModel):
+    """Частичная правка допа (вход агентов/MCP). Не прислано — не трогаем.
+    `expected` — значения, которые вызывающий видел перед правкой: разошлись с
+    текущими → 409 `extra_changed` с текущей строкой, ничего не пишем."""
+    title: Optional[str] = None
+    price: Optional[float] = None
+    cost: Optional[float] = None
+    note: Optional[str] = None
+    expected: Optional[ExtraExpected] = None
+
+
+_EXTRA_PATCH_FIELDS = ("title", "price", "cost", "note")
+
+
+@router.patch("/{order_id}/extras/{extra_id}")
+def patch_extra(order_id: str, extra_id: str, body: ExtraPatch):
+    fields = {k: getattr(body, k) for k in _EXTRA_PATCH_FIELDS if getattr(body, k) is not None}
+    if not fields:
+        raise HTTPException(status_code=400, detail="nothing to update: title/price/cost/note")
+    if "title" in fields:
+        fields["title"] = fields["title"].strip()
+        if not fields["title"]:
+            raise HTTPException(status_code=400, detail="title required")
+    for k in ("price", "cost"):
+        if k in fields:
+            if fields[k] < 0:
+                raise HTTPException(status_code=400, detail=f"{k} must be >= 0")
+            fields[k] = round(fields[k], 2)
+    conn = get_production()
+    try:
+        oid = _resolve_order(conn, order_id)
+        row = conn.execute("SELECT * FROM order_extras WHERE id = ? AND order_id = ?",
+                           (extra_id, oid)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="extra not found in this order")
+        cur = dict(row)
+        if body.expected is not None:
+            exp = body.expected
+            diff = []
+            if exp.title is not None and (cur["title"] or "").strip() != exp.title.strip():
+                diff.append("title")
+            for k in ("price", "cost"):
+                v = getattr(exp, k)
+                if v is not None and abs(float(cur[k] or 0) - v) > 0.005:
+                    diff.append(k)
+            if diff:
+                raise HTTPException(status_code=409, detail={
+                    "code": "extra_changed", "fields": diff,
+                    "current": {k: cur[k] for k in ("title", "price", "cost")},
+                    "message": "Допработа изменилась с момента чтения ("
+                               + ", ".join(f"{k}: сейчас {cur[k]}" for k in diff)
+                               + "). Перечитай и повтори с актуальными expected"})
+        changed = {k: v for k, v in fields.items() if cur.get(k) != v}
+        if changed:
+            conn.execute(
+                f"UPDATE order_extras SET {', '.join(f'{k} = ?' for k in changed)}, "
+                "updated_at = datetime('now') WHERE id = ?",
+                (*changed.values(), extra_id))
+            # Сущностью пишем заказ: ветки «extra» в истории заказа (/timeline) нет,
+            # а след правки допа должен быть виден именно там.
+            audit(conn, "order", oid, "update",
+                  f"Допработа «{cur['title']}» [{extra_id}]: " + "; ".join(
+                      f"{k} {cur[k]} → {v}" for k, v in changed.items()),
+                  before_row=row)
+            conn.commit()
+        out = dict(conn.execute("SELECT * FROM order_extras WHERE id = ?", (extra_id,)).fetchone())
+        out["changed"] = sorted(changed)
+        return out
+    finally:
+        conn.close()
+
+
 @router.delete("/{order_id}/extras/{extra_id}")
 def delete_extra(order_id: str, extra_id: str):
     """Удаление допа не трогает платежи и расходы — только снимает с них привязку:

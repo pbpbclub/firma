@@ -1279,6 +1279,10 @@ sudo /bin/cp ig-outreach-logger.zip /opt/firma/frontend/dist/ig-outreach-logger.
   предпросмотра; платёж из групповой разноски банка — только откатом группы целиком).
   🔒 Описание у КАЖДОГО параметра (стенд считает пустые) — новый параметр без `description` не
   добавлять. Мастер — `MasterRef` → `load_master()` (id или имя), клиент — `customer_id_of()`.
+- **Правка допработы — `update_order_extra`** (11.12.2026) → `PATCH /orders/{id}/extras/{extra_id}`
+  `{title?, price?, cost?, note?, expected:{price, cost, title?}}`: меняет только присланное,
+  расхождение с expected — 409 `extra_changed` с `current`; след — `audit_log` сущностью
+  `order` (ветки `extra` в `/timeline` нет). PUT остался для формы UI.
 - **Журнал записей**: неизвестный исход (таймаут/5xx) держит бронь, модель снимает её
   `resolve_unconfirmed_write` после проверки в Фирме. Автор записи — заголовок `X-Firma-Client`
   (yos, warren…), без него `warren`.
