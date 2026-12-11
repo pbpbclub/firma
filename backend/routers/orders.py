@@ -6,6 +6,7 @@ from pydantic import BaseModel
 from typing import Optional, List
 from uuid import uuid4
 from db import get_production, get_zenmoney
+from money import money
 import textsearch
 from auth import get_current_user
 from audit import audit
@@ -1811,6 +1812,9 @@ def patch_terms(order_id: str, body: TermsPatch):
                     "code": "price_from_estimate", "set_id": est["id"], "set_status": est["status"],
                     "message": "Цена этого заказа считается по смете — правь смету, а не цену заказа"})
         new = {k: getattr(body, k) for k in sent}
+        for k in ("price_plan", "discount"):
+            if k in new:
+                new[k] = money(new[k])
         changed = [k for k, v in new.items() if (r[k] or (0 if k != "discount_note" else None)) != v]
         if changed:
             conn.execute(
@@ -2360,7 +2364,10 @@ _EXTRA_PATCH_FIELDS = ("title", "price", "cost", "note")
 
 @router.patch("/{order_id}/extras/{extra_id}")
 def patch_extra(order_id: str, extra_id: str, body: ExtraPatch):
-    fields = {k: getattr(body, k) for k in _EXTRA_PATCH_FIELDS if getattr(body, k) is not None}
+    # note — единственное поле, которое можно очистить: присланный null = «снять заметку».
+    # title/price/cost с null по-прежнему значат «не трогать».
+    fields = {k: getattr(body, k) for k in _EXTRA_PATCH_FIELDS
+              if getattr(body, k) is not None or (k == "note" and k in body.model_fields_set)}
     if not fields:
         raise HTTPException(status_code=400, detail="nothing to update: title/price/cost/note")
     if "title" in fields:

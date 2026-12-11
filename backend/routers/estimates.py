@@ -954,16 +954,18 @@ def void_draft_set(set_id: str, body: VoidIn):
         if not s:
             raise HTTPException(status_code=404, detail="Not found")
         exp = body.expected
-        if s["order_id"] != exp.order_id or s["status"] != exp.status \
+        # Не-черновик — окончательный отказ, а не гонка: expected.status бывает только 'draft',
+        # и «повтори с актуальными expected» зациклило бы агента. Поэтому эта проверка первой.
+        if s["status"] != "draft":
+            raise HTTPException(status_code=409, detail={
+                "code": "estimate_not_draft", "current": {"status": s["status"]},
+                "message": "Аннулировать можно только черновик. Утверждённую — сначала unapprove"})
+        if s["order_id"] != exp.order_id \
                 or (exp.updated_at is not None and s["updated_at"] != exp.updated_at):
             raise HTTPException(status_code=409, detail={
                 "code": "estimate_changed",
                 "current": {"order_id": s["order_id"], "status": s["status"], "updated_at": s["updated_at"]},
                 "message": "Смета уже не та, что ожидалась. Перечитай заказ и повтори с актуальными expected"})
-        if s["status"] != "draft":
-            raise HTTPException(status_code=409, detail={
-                "code": "estimate_not_draft", "current": {"status": s["status"]},
-                "message": "Аннулировать можно только черновик. Утверждённую — сначала unapprove"})
         creds = conn.execute(
             """SELECT id, name, total, paid, status FROM creditors
                WHERE estimate_item_id IN (SELECT id FROM estimate_items WHERE set_id = ?)
