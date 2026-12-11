@@ -7,6 +7,7 @@ import { zenmoneyApi, payeeRulesApi, mastersApi, customersApi, financeApi, inbox
 import { getUser, useMe } from "../auth";
 import { ThirdPartyBlock, ThirdPartyModal, ThirdPartyTag, useThirdParty } from "../components/money/ThirdParty";
 import { AllocNote } from "../components/money/AllocNote";
+import { MergeRepairsBlock, RepairNote } from "../components/money/MergeRepairs";
 import { useIsMobile, M } from "../components/ui/responsive";
 import { RowCard } from "../components/ui/RowCard";
 import { ColumnFilter, PeriodFilter, AmountFilter } from "../components/TableFilters";
@@ -966,6 +967,7 @@ export default function ZenMoneyPage() {
           })()}
 
           {!showBusiness && <ThirdPartyBlock people={thirdParty.people} />}
+          {!showBusiness && <MergeRepairsBlock enabled={!!(me as any)?.is_owner} />}
 
           {/* Table header */}
           <div style={isMobile ? M.filterRow : {
@@ -1011,7 +1013,7 @@ export default function ZenMoneyPage() {
               <RowCard key={tx.id}
                 title={tx.payee || tx.comment || "—"}
                 sub={<>{String(tx.date || "").slice(0, 10)}{(tx.display_category || (tx.tags as string[])?.[0]) ? <> · {tx.display_category || (tx.tags as string[])?.[0]}</> : null}
-                  {tx.payee && tx.comment ? <> · {tx.comment}</> : null}</>}
+                  {tx.payee && tx.comment ? <> · {tx.comment}</> : null}<RepairNote code={tx.repair} /></>}
                 right={<span style={{ color: isIncome ? "#4A7C59" : "#1A1A1A" }}>{isIncome ? "+" : "−"}{fmtAmount(amount, isIncome ? tx.income_currency : tx.outcome_currency)}</span>}
                 rightSub={creditorByZenTx.has(String(tx.id)) ? <span style={{ color: "#4A7C59" }}>{creditorByZenTx.get(String(tx.id))?.name}</span> : undefined}
                 badge={isBiz && (tx.matched_contractor || tx.is_business_income) ? <>
@@ -1066,6 +1068,7 @@ export default function ZenMoneyPage() {
                   {tx.payee && tx.comment && (
                     <div style={{ fontSize: 10, color: "#A89070" }}>{tx.comment}</div>
                   )}
+                  <RepairNote code={tx.repair} />
                   {isBiz && (
                     <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginTop: 2 }}>
                       {tx.matched_contractor && (

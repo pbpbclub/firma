@@ -558,6 +558,12 @@ export const zenmoneyApi = {
   sync: () => api.post("/zenmoney/sync").then((r) => r.data),
   suggest: (name: string, amount: number) =>
     api.get("/zenmoney/suggest", { params: { name, amount } }).then((r) => r.data),
+  // Ошибочные склейки ZenMoney, исправленные на чтении (zm_repair, 11.12.2026)
+  mergeRepairs: () => api.get("/zenmoney/merge-repairs").then((r) => r.data),
+  mergeKeep: (txId: string, note?: string) =>
+    api.put(`/zenmoney/merge-repairs/${encodeURIComponent(txId)}/keep`, { note }).then((r) => r.data),
+  mergeUnkeep: (txId: string) =>
+    api.delete(`/zenmoney/merge-repairs/${encodeURIComponent(txId)}/keep`).then((r) => r.data),
 };
 
 export const payeeRulesApi = {

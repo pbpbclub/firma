@@ -678,3 +678,70 @@ def suggest_for_creditor(name: str = "", amount: float = 0, limit: int = Query(1
         return scored[:limit]
     finally:
         conn.close()
+
+
+# ── Ошибочные склейки ZenMoney (`zm_repair`, 11.12.2026) ────────────────────
+class MergeKeepBody(BaseModel):
+    note: Optional[str] = None
+
+
+@router.get("/merge-repairs")
+def merge_repairs(user=Depends(require_owner)):
+    """Что исправлено на чтении: ZenMoney склеил в перевод не ту операцию
+    (`wrong_pair`) или две чужие операции (`false_transfer`).
+
+    `status`: `applied` — данные Фирмы читаются исправленными; `skipped` —
+    `reason` `keep` (выключено вручную) или `referenced` (на строку, которую
+    ремонт спрятал бы, уже стоит запись Фирмы — решать человеку)."""
+    import zm_repair
+    conn = get_zenmoney(repair=False)
+    try:
+        reps = zm_repair.current(conn)
+    finally:
+        conn.close()
+    items = []
+    for r in sorted(reps, key=lambda r: r["date"], reverse=True):
+        d = {k: v for k, v in r.items() if k != "fixes"}
+        d["label"] = zm_repair.LABELS[r["kind"]]
+        items.append(d)
+    return {
+        "items": items,
+        "applied": sum(1 for r in items if r["status"] == "applied"),
+        "skipped": sum(1 for r in items if r["status"] == "skipped"),
+    }
+
+
+@router.put("/merge-repairs/{tx_id}/keep")
+def merge_repair_keep(tx_id: str, body: MergeKeepBody, user=Depends(require_owner)):
+    """Не исправлять эту склейку — читать строку так, как её отдал ZenMoney."""
+    import zm_repair
+    conn = get_production()
+    try:
+        conn.execute("INSERT OR REPLACE INTO zm_merge_keep (tx_id, note, created_by) VALUES (?, ?, ?)",
+                     (tx_id, body.note,
+                      (user or {}).get("email") if isinstance(user, dict) else getattr(user, "email", None)))
+        audit(conn, "zm_merge_keep", tx_id, "create", "Автоисправление склейки ZenMoney выключено")
+        conn.commit()
+    finally:
+        conn.close()
+    zm_repair.invalidate()
+    return {"tx_id": tx_id, "keep": True}
+
+
+@router.delete("/merge-repairs/{tx_id}/keep")
+def merge_repair_unkeep(tx_id: str, user=Depends(require_owner)):
+    """Вернуть автоисправление склейки."""
+    import zm_repair
+    conn = get_production()
+    try:
+        row = conn.execute("SELECT * FROM zm_merge_keep WHERE tx_id = ?", (tx_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Исправление этой склейки не выключено")
+        conn.execute("DELETE FROM zm_merge_keep WHERE tx_id = ?", (tx_id,))
+        audit(conn, "zm_merge_keep", tx_id, "delete", "Автоисправление склейки ZenMoney включено",
+              before_row=row)
+        conn.commit()
+    finally:
+        conn.close()
+    zm_repair.invalidate()
+    return {"tx_id": tx_id, "keep": False}

@@ -91,7 +91,7 @@ def _load_meta() -> tuple[dict, dict]:
 
 
 def _load_accounts(meta: dict, aliases: dict) -> list[Account]:
-    conn = get_zenmoney()
+    conn = get_zenmoney(repair=False)      # только счета — ремонт строк не нужен
     try:
         rows = conn.execute("SELECT id, title, type, balance, archive FROM zm_accounts").fetchall()
     finally:

@@ -91,9 +91,15 @@ def get_analytics_ro():
     return conn
 
 
-def get_zenmoney():
+def get_zenmoney(repair: bool = True):
+    """zenmoney.db фин-агента. `repair=True` — `zm_transactions` читается через
+    исправленное представление (`zm_repair`: ошибочные склейки ZenMoney, 11.12.2026).
+    Сырой доступ (`repair=False`) — только для самого ремонта и служебных сверок."""
     conn = sqlite3.connect(ZENMONEY_DB, timeout=15)
     conn.row_factory = sqlite3.Row
+    if repair:
+        import zm_repair
+        zm_repair.install(conn)
     return conn
 
 
@@ -2574,6 +2580,24 @@ def ensure_zm_unmerge_schema():
     conn = get_production()
     try:
         conn.execute("""CREATE TABLE IF NOT EXISTS zm_unmerged (
+            tx_id      TEXT PRIMARY KEY,
+            note       TEXT,
+            created_by TEXT,
+            created_at TEXT DEFAULT (datetime('now'))
+        )""")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def ensure_zm_merge_keep_schema():
+    """Выключатель автоисправления склеек ZenMoney (`zm_repair`, 11.12.2026).
+
+    Ремонт применяется сам на чтении; строка здесь — «эту склейку не трогать»
+    (по tx_id перевода), если правило ошиблось. В чужую базу не пишем."""
+    conn = get_production()
+    try:
+        conn.execute("""CREATE TABLE IF NOT EXISTS zm_merge_keep (
             tx_id      TEXT PRIMARY KEY,
             note       TEXT,
             created_by TEXT,
