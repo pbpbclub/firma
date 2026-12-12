@@ -1948,6 +1948,14 @@ async def create_order(body: dict = Body(...), user=Depends(get_current_user)):
 
         activity = _check_activity(conn, body.get("activity") or "production")
         brand = _check_brand(conn, body.get("brand"))
+        price_plan = body.get("price_plan")
+        if price_plan is not None:
+            try:
+                price_plan = float(price_plan)
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail="price_plan must be a number")
+            if not (price_plan >= 0) or price_plan == float("inf"):
+                raise HTTPException(status_code=400, detail="price_plan must be >= 0")
         new_id = str(uuid4())
         conn.execute(
             """INSERT INTO orders (id, number, title, status, priority, deadline, customer_id, brand, brand_id, activity, created_at)
@@ -1964,6 +1972,8 @@ async def create_order(body: dict = Body(...), user=Depends(get_current_user)):
                 activity,
             ),
         )
+        if price_plan is not None:
+            conn.execute("UPDATE orders SET price_plan = ? WHERE id = ?", (price_plan, new_id))
         audit(conn, "order", new_id, "create", f"Создан заказ «{title}» ({number})")
         conn.commit()
         order = dict(conn.execute("SELECT * FROM orders WHERE id = ?", (new_id,)).fetchone())

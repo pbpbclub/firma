@@ -1330,6 +1330,13 @@ sudo /bin/cp ig-outreach-logger.zip /opt/firma/frontend/dist/ig-outreach-logger.
   confirmed/auto уходят из `expenses/inbox` zen, в `alloc_map` — `self_transfer`, в выписке
   `own_transfer=true` + `self_transfer{status}`. MCP: `zen_self_transfers`, `confirm_zen_self_transfer`,
   `unconfirm_zen_self_transfer`. На 12.12.2026 живых автопар 0 — правило строгое намеренно.
+- **Узкие ключи — `SCOPED_KEYS` в `firma_mcp.py`** (12.12.2026, Конструктор `blender`): sha256 ключа →
+  (клиент, набор инструментов); `tools/list` и `tools/call` режутся по набору (`ALLOWED_TOOLS`), имя
+  клиента берётся от ключа, не из заголовка. Конструктору: search_orders, search_reference,
+  create_customer, create_order_record (+activity, price_plan — `POST /orders` принимает `price_plan`),
+  resolve_unconfirmed_write. Ключ — `/etc/firma-mcp-blender.key` (root 600). С мака ходит stdio-мостом
+  `tools/firma_mcp_bridge.py` → `/opt/ai-os/tools/` (первая строка stdin — ключ, не argv).
+  Новый инструмент Конструктору — только строкой в его наборе, по решению Юры.
 - **Журнал записей**: неизвестный исход (таймаут/5xx) держит бронь, модель снимает её
   `resolve_unconfirmed_write` после проверки в Фирме. Автор записи — заголовок `X-Firma-Client`
   (yos, warren…), без него `warren`.
