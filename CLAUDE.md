@@ -1310,6 +1310,15 @@ sudo /bin/cp ig-outreach-logger.zip /opt/firma/frontend/dist/ig-outreach-logger.
   (последняя смета, а по заказу были платежи/расходы); план — `_resync_order_plan` (смет нет → 0),
   снимок сметы — `audit_log` (estimate/delete → история заказа). Голый `DELETE /sets/{id}` — для UI.
 - **Выписка ZenMoney — `zen_statement`** (12.12.2026, поручение Баффета) → `GET /api/zenmoney/statement?date_from&date_to&direction=in|out|transfer&account&currency&search&offset&limit` (период ≤ года; валюта по умолчанию — все, у ноги своя): строки той же линзы, что лента (`zenmoney._decorate`), + `own_transfer`, `firma[]` (из `alloc_map.build()["map"]`), `available`/`last_sync_at`/`latest_operation_date` — пусто ≠ недоступно (503).
+- **Признание работы поверх частичной оплаты — `recognize_contractor_work`** (12.12.2026, ORD-047) →
+  `POST /ledger/recognize-work {order_id, master_id, total, paid_expense_ids, title, expected_paid, dry_run}`:
+  обязательство на total `closed/recognized` (начисление), выплаты получают `creditor_id` (L1, tx-ссылки
+  целы), остаток — расход `settled_by='none'`. Себестоимость = total, сальдо = total − выплаты. Оплату
+  остатка — сменой settled_by у этой строки, не новым расходом. Отказы: 409 `expense_already_linked`|`paid_changed`.
+- **Сегмент общего расхода — `expenses.segment`** (12.12.2026, CHECK по `segments.SEGMENTS`, только
+  `order_id IS NULL`): `POST/PATCH /general-expenses {segment, expected_segment}`, `?segment=…|none`;
+  в `/reports/segments` — по дате в `expense` и отдельно `general_expense` (оси — `segments.SEGMENT_AXES`).
+  A8 накладные поле НЕ смотрят: overhead с сегментом по-прежнему делится между заказами в производстве.
 - **Журнал записей**: неизвестный исход (таймаут/5xx) держит бронь, модель снимает её
   `resolve_unconfirmed_write` после проверки в Фирме. Автор записи — заголовок `X-Firma-Client`
   (yos, warren…), без него `warren`.
