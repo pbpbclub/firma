@@ -202,6 +202,22 @@ def build(with_transactions: bool = True, scope=None) -> dict:
             zc.close()
     except Exception as e:
         degraded.append(f"zenmoney: {e}")
+    # Переводы себе одиночными строками (self_transfers, 12.12.2026): подтверждение —
+    # запись Фирмы (всегда), автопара — вывод по ленте (только with_transactions).
+    try:
+        import self_transfers
+        from zm_scope import scope_for as _sf2
+        smap = (self_transfers.status_map(scope or _sf2(None, owner=True)) if with_transactions
+                else {k: {"status": "confirmed", "pair_id": v.get("pair_tx_id"), "note": v.get("note")}
+                      for k, v in self_transfers.load_confirmed().items()})
+        for tid, st in smap.items():
+            k = f"zen:{tid}"
+            if st["status"] not in ("confirmed", "auto") or any(n["kind"] == "self_transfer" for n in out.get(k, [])):
+                continue
+            put("self_transfer", k, label="Перевод себе (подтверждён)" if st["status"] == "confirmed"
+                else "Перевод между своими (пара сверена)", status=st["status"], pair_id=st.get("pair_id"))
+    except Exception as e:
+        degraded.append(f"self_transfers: {e}")
 
     if zen_visible is not None:
         for k in [k for k in out if k.startswith("zen:") and k[4:] not in zen_visible]:

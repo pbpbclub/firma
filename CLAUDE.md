@@ -1319,6 +1319,17 @@ sudo /bin/cp ig-outreach-logger.zip /opt/firma/frontend/dist/ig-outreach-logger.
   `order_id IS NULL`): `POST/PATCH /general-expenses {segment, expected_segment}`, `?segment=…|none`;
   в `/reports/segments` — по дате в `expense` и отдельно `general_expense` (оси — `segments.SEGMENT_AXES`).
   A8 накладные поле НЕ смотрят: overhead с сегментом по-прежнему делится между заказами в производстве.
+- **Переводы себе одиночными строками** (12.12.2026, поручение Баффета, `backend/self_transfers.py`):
+  ZenMoney не склеил ноги перевода — трата и приход висят в бизнес-разноске. Автопара на чтении: обе
+  ноги одиночные, домашние счета реестра, РАЗНЫЕ счета, одна валюта, сумма до копейки, payee пуст/«себе»,
+  признак «себе» хотя бы у одной, та же дата (сутки — только при признаке у обеих), пара взаимно
+  единственная; иначе `ambiguous` — не склеиваем. Строки с записью Фирмы не трогает. Ручное подтверждение
+  строки без пары — `zm_self_transfer` (+ `audit_log`): `POST /api/zenmoney/self-transfers {tx_id, note,
+  expected:{date, amount}, pair_tx_id?}` 201 (409 `tx_changed`|`payee_is_third_party`|`tx_has_firma_record`|
+  `already_confirmed`|`bad_pair`, 400 `not_single_home_leg`), `DELETE …/{tx_id}`, `GET …?date_from&date_to`.
+  confirmed/auto уходят из `expenses/inbox` zen, в `alloc_map` — `self_transfer`, в выписке
+  `own_transfer=true` + `self_transfer{status}`. MCP: `zen_self_transfers`, `confirm_zen_self_transfer`,
+  `unconfirm_zen_self_transfer`. На 12.12.2026 живых автопар 0 — правило строгое намеренно.
 - **Журнал записей**: неизвестный исход (таймаут/5xx) держит бронь, модель снимает её
   `resolve_unconfirmed_write` после проверки в Фирме. Автор записи — заголовок `X-Firma-Client`
   (yos, warren…), без него `warren`.

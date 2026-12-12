@@ -2652,6 +2652,24 @@ def ensure_zm_merge_keep_schema():
         conn.close()
 
 
+def ensure_zm_self_transfer_schema():
+    """Ручное подтверждение «эта строка ZenMoney — перевод между своими» (12.12.2026,
+    `self_transfers.py`). Одиночная строка без найденной пары: Юра подтвердил словами,
+    пару не выдумываем (`pair_tx_id` — только если её назвали). В чужую базу не пишем."""
+    conn = get_production()
+    try:
+        conn.execute("""CREATE TABLE IF NOT EXISTS zm_self_transfer (
+            tx_id      TEXT PRIMARY KEY,
+            pair_tx_id TEXT,
+            note       TEXT NOT NULL,
+            created_by TEXT,
+            created_at TEXT DEFAULT (datetime('now'))
+        )""")
+        conn.commit()
+    finally:
+        conn.close()
+
+
 DOSSIER_ROOT = Path("/opt/firma/data/dossier")
 
 

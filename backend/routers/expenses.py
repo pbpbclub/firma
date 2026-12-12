@@ -258,6 +258,10 @@ def inbox(
                 zen_self_patterns = self_patterns(pconn)
             finally:
                 pconn.close()
+            # Переводы себе одиночными строками: подтверждённые Юрой и автопары
+            # (self_transfers, 12.12.2026) — не деньги дела, в разноску не идут.
+            import self_transfers
+            st_skip = self_transfers.excluded_ids(self_transfers.status_map(zscope, date_from, date_to))
             CHUNK, offset, done = 500, 0, False
             while not done and len(out) < limit:
                 page = conn.execute(sql, params + [CHUNK, offset]).fetchall()
@@ -266,6 +270,8 @@ def inbox(
                 offset += CHUNK
                 for r in page:
                     if str(r["id"]) in zen_done:
+                        continue
+                    if str(r["id"]) in st_skip:
                         continue
                     # Не рублёвая нога — расходом по заказу быть не может.
                     if zscope.row_currency(r, "outcome") != "RUB":

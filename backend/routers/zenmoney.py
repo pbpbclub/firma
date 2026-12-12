@@ -382,6 +382,9 @@ def get_statement(
     finally:
         pconn.close()
 
+    import self_transfers
+    smap = self_transfers.status_map(scope, d1.isoformat(), d2.isoformat())
+
     items = []
     for r in rows:
         if cur and not scope.row_in_currency(r, cur):
@@ -397,6 +400,8 @@ def get_statement(
         own = (kind == "transfer" or bool(d.get("abroad"))
                or alloc_map.is_self(d.get("payee"), self_pats)
                or any(l.get("kind") == "self_transfer" for l in links))
+        st = smap.get(str(r["id"]))
+        own = own or bool(st and st["status"] in ("confirmed", "auto"))
         items.append({
             "id": r["id"], "date": d.get("date"), "direction": kind,
             "outcome": out or None, "outcome_account": d.get("outcome_account") if out else None,
@@ -406,6 +411,8 @@ def get_statement(
             "payee": d.get("payee"), "comment": d.get("comment"),
             "category": d.get("display_category"), "tags": d.get("tags") or [],
             "own_transfer": own, "masked": bool(d.get("masked")),
+            # confirmed — Юра подтвердил; auto — пара сверена; ambiguous — кандидаты есть, НЕ склеено
+            "self_transfer": st,
             "repair": r["repair"] if "repair" in r.keys() else None,
             "firma": [{k: v for k, v in l.items() if v is not None} for l in links],
         })
@@ -865,3 +872,137 @@ def merge_repair_unkeep(tx_id: str, user=Depends(require_owner)):
         conn.close()
     zm_repair.invalidate()
     return {"tx_id": tx_id, "keep": False}
+
+
+# ─── Переводы себе одиночными строками (self_transfers, 12.12.2026) ─────────────────────
+class SelfTransferExpected(BaseModel):
+    date: str
+    amount: float
+
+
+class SelfTransferConfirm(BaseModel):
+    tx_id: str
+    note: str
+    expected: SelfTransferExpected
+    pair_tx_id: Optional[str] = None
+
+
+def _user_email(user):
+    return (user or {}).get("email") if isinstance(user, dict) else getattr(user, "email", None)
+
+
+@router.get("/self-transfers")
+def self_transfers_list(date_from: str, date_to: str, user=Depends(get_current_user)):
+    """Распознанное за период: подтверждённые Юрой (`confirmed`), автопары (`auto`, с
+    `pair_id` и `basis`) и неоднозначные (`ambiguous` — НЕ склеены, в разноске остаются)."""
+    import self_transfers
+    from datetime import date as _d
+    try:
+        d1, d2 = _d.fromisoformat(date_from), _d.fromisoformat(date_to)
+    except ValueError:
+        raise HTTPException(400, "date_from/date_to — YYYY-MM-DD")
+    if (d2 - d1).days > 366 or d1 > d2:
+        raise HTTPException(400, "период — от date_from до date_to, не длиннее года")
+    scope = scope_for(user)
+    smap = self_transfers.status_map(scope, d1.isoformat(), d2.isoformat())
+    z = get_zenmoney()
+    try:
+        ids = list(smap)
+        rows = {}
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            for r in z.execute(f"SELECT * FROM zm_transactions WHERE id IN ({','.join('?' * len(chunk))})", chunk):
+                rows[str(r["id"])] = r
+    finally:
+        z.close()
+    items = []
+    for tid, st in smap.items():
+        r = rows.get(tid)
+        if r is None or not (d1.isoformat() <= r["date"] <= d2.isoformat()) or not scope.visible(r):
+            continue
+        leg = self_transfers.home_leg(r, scope) or {}
+        items.append({"id": tid, "date": r["date"], "side": leg.get("side"), "account": leg.get("account"),
+                      "amount": leg.get("amount"), "currency": leg.get("currency"), "payee": r["payee"],
+                      "comment": r["comment"], **st})
+    items.sort(key=lambda x: (x["date"], x["id"]), reverse=True)
+    counts = {s: sum(1 for x in items if x["status"] == s) for s in ("confirmed", "auto", "ambiguous")}
+    return {"date_from": d1.isoformat(), "date_to": d2.isoformat(), "counts": counts, "items": items}
+
+
+@router.post("/self-transfers", status_code=201)
+def self_transfer_confirm(body: SelfTransferConfirm, user=Depends(get_current_user)):
+    """Подтвердить одиночную строку как перевод между своими — без выдуманной пары.
+
+    Отказы: 404 строки нет; 400 `not_single_home_leg` (перевод из двух ног, заграничный
+    или неизвестный счёт); 409 `tx_changed` (дата/сумма не совпали с expected),
+    `payee_is_third_party`, `tx_has_firma_record`, `already_confirmed`, `bad_pair`."""
+    import self_transfers
+    from alloc_map import is_self, self_patterns
+    note = (body.note or "").strip()
+    if len(note) < 3:
+        raise HTTPException(400, "note обязателен: кто и когда подтвердил перевод")
+    scope = scope_for(user)
+    z = get_zenmoney()
+    try:
+        row = z.execute("SELECT * FROM zm_transactions WHERE id = ? AND deleted = 0", (body.tx_id,)).fetchone()
+        pair = (z.execute("SELECT * FROM zm_transactions WHERE id = ? AND deleted = 0", (body.pair_tx_id,)).fetchone()
+                if body.pair_tx_id else None)
+    finally:
+        z.close()
+    if row is None or not scope.visible(row):
+        raise HTTPException(404, "операция ZenMoney не найдена")
+    leg = self_transfers.home_leg(row, scope)
+    if not leg:
+        raise HTTPException(400, {"error": "not_single_home_leg", "message":
+                                  "подтверждается одиночная строка на домашнем счёте реестра; перевод из двух ног "
+                                  "уже читается переводом, заграничный счёт — разделом страны"})
+    if row["date"] != body.expected.date or abs(leg["amount"] - body.expected.amount) > 0.005:
+        raise HTTPException(409, {"error": "tx_changed", "message": "дата или сумма строки не совпали с expected",
+                                  "current": {"date": row["date"], "amount": leg["amount"]}})
+    conn = get_production()
+    try:
+        pats = self_patterns(conn)
+        payee = (row["payee"] or "").strip()
+        if payee and not is_self(payee, pats):
+            raise HTTPException(409, {"error": "payee_is_third_party", "message":
+                                      f"получатель «{payee}» — не вы; если это ваш счёт, заведите правило «себе» "
+                                      "(payee_rules entity_type='self')"})
+        if body.tx_id in self_transfers.referenced_ids(conn):
+            raise HTTPException(409, {"error": "tx_has_firma_record", "message":
+                                      "по строке уже есть запись Фирмы (расход/платёж/проводка) — сначала откатите её"})
+        if conn.execute("SELECT 1 FROM zm_self_transfer WHERE tx_id = ?", (body.tx_id,)).fetchone():
+            raise HTTPException(409, {"error": "already_confirmed", "message": "строка уже подтверждена"})
+        if body.pair_tx_id:
+            pl = self_transfers.home_leg(pair, scope) if pair is not None else None
+            if (not pl or pl["side"] == leg["side"] or pl["account"] == leg["account"]
+                    or pl["currency"] != leg["currency"] or abs(pl["amount"] - leg["amount"]) > 0.005):
+                raise HTTPException(409, {"error": "bad_pair", "message":
+                                          "пара — встречная одиночная строка на ДРУГОМ своём счёте той же валюты и суммы"})
+        conn.execute("INSERT INTO zm_self_transfer (tx_id, pair_tx_id, note, created_by) VALUES (?, ?, ?, ?)",
+                     (body.tx_id, body.pair_tx_id, note, _user_email(user)))
+        audit(conn, "zm_self_transfer", body.tx_id, "create",
+              f"Перевод себе подтверждён: {row['date']} {'приход' if leg['side'] == 'income' else 'списание'} "
+              f"{leg['amount']:.2f} {leg['currency']} «{leg['account']}»"
+              + (f", пара {body.pair_tx_id}" if body.pair_tx_id else ", пары нет") + f" — {note}")
+        conn.commit()
+    finally:
+        conn.close()
+    return {"tx_id": body.tx_id, "status": "confirmed", "pair_id": body.pair_tx_id, "note": note,
+            "date": row["date"], "side": leg["side"], "account": leg["account"],
+            "amount": leg["amount"], "currency": leg["currency"]}
+
+
+@router.delete("/self-transfers/{tx_id}")
+def self_transfer_unconfirm(tx_id: str, user=Depends(get_current_user)):
+    """Снять подтверждение — строка вернётся в бизнес-разноску (если не автопара)."""
+    conn = get_production()
+    try:
+        row = conn.execute("SELECT * FROM zm_self_transfer WHERE tx_id = ?", (tx_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "подтверждения нет")
+        conn.execute("DELETE FROM zm_self_transfer WHERE tx_id = ?", (tx_id,))
+        audit(conn, "zm_self_transfer", tx_id, "delete", "Подтверждение «перевод себе» снято", before_row=row)
+        conn.commit()
+    finally:
+        conn.close()
+    return {"tx_id": tx_id, "status": None}
