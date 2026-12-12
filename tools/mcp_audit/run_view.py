@@ -131,7 +131,7 @@ async def run_case(name, args):
         n = emptiness(data)
         rec["count"] = n
         rec["outcome"] = "empty" if n == 0 else "ok"
-        rec["model_sees"] = text[:300]
+        rec["model_sees"] = text[:int(os.environ.get("VIEW_CHARS", 300))]
     except ToolError as exc:
         rec["seconds"] = round(time.monotonic() - t0, 2)
         rec["model_sees"] = str(exc)[:400]

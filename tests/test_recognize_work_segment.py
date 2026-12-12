@@ -107,3 +107,62 @@ def test_сегмент_общего_расхода(env):
         assert build(c, "2026-12-01", "2026-12-31", segment="pbpb_catalog")["all"]["general_expense"] == 0
     finally:
         c.close()
+
+
+def test_сегмент_ровно_один_раз_и_банк_не_трогает(env, tmp_path, monkeypatch):
+    """Поручение Баффета 12.12.2026 (fcde18e0ce7e): размеченный общий расход входит в сегментные
+    ДДС и P&L ровно один раз, снятие сегмента его убирает, банковские dds/pl без группировки
+    не меняются (они читают только finance.db)."""
+    import sqlite3
+    from datetime import date
+    import db
+    from routers import period_accounts
+    from routers.general_expenses import create_general, update_general, GeneralExpenseIn, GeneralExpenseUpdate
+    from routers.segment_report import build
+
+    fin, ana = db.FINANCE_DB, tmp_path / "ana_bank.db"   # та же finance.db, что видит сегментный dds
+    f = sqlite3.connect(fin)
+    f.execute("CREATE TABLE transactions (id INTEGER PRIMARY KEY, bank, account, date, amount, direction, "
+              "counterparty, purpose, doc_num)")
+    f.executemany("INSERT INTO transactions (bank, account, date, amount, direction) VALUES (?,?,?,?,?)",
+                  [("tbank", "a", "2026-12-03", 50000, "in"), ("tbank", "a", "2026-12-05", 1200, "out")])
+    f.commit(); f.close()
+    a = sqlite3.connect(ana)
+    a.execute("CREATE TABLE tx_categories (tx_id INTEGER, category TEXT)")
+    a.execute("INSERT INTO tx_categories VALUES (2, 'marketing')")
+    a.commit(); a.close()
+    monkeypatch.setattr(period_accounts, "FINANCE_DB", fin)
+    monkeypatch.setattr(period_accounts, "ANALYTICS_DB", ana)
+    bank = lambda: [period_accounts.period(r, date(2026, 12, 1), date(2026, 12, 12)) for r in ("dds", "pl")]
+    bank_before = bank()
+
+    def rep(view, segment=None):
+        c = db.get_production()
+        try:
+            return build(c, "2026-12-01", "2026-12-12", view=view, segment=segment)
+        finally:
+            c.close()
+
+    zero = {v: rep(v, "mera_design")["all"]["general_expense"] for v in ("pnl", "dds")}
+    assert zero == {"pnl": 0, "dds": 0}
+    r = create_general(GeneralExpenseIn(title="Отклики Профи.ру", amount=1200, purpose="overhead",
+                                        expense_date="2026-12-05", supplier="Профи.ру", finance_tx_id="2"))
+    assert r["segment"] is None                                   # чтение отдаёт null явно
+    assert rep("pnl", "mera_design")["all"]["general_expense"] == 0   # без разметки не попадает
+    update_general(r["id"], GeneralExpenseUpdate(segment="mera_design", expected_segment=None))
+    for view in ("pnl", "dds"):
+        all_ = rep(view, "mera_design")["all"]
+        assert all_["general_expense"] == 1200, view               # ровно один раз, не 2400
+        groups = {x["key"]: x["general_expense"] for x in rep(view)["groups"]}
+        assert sum(groups.values()) == 1200 and groups["mera_design"] == 1200, view
+    # повтор той же правки с устаревшим expected — 409, дубля нет
+    with pytest.raises(HTTPException) as ex:
+        update_general(r["id"], GeneralExpenseUpdate(segment="mera_design", expected_segment=None))
+    assert ex.value.status_code == 409
+    assert rep("pnl", "mera_design")["all"]["general_expense"] == 1200
+    assert bank() == bank_before                                  # банковские dds/pl не тронуты
+    # снять сегмент
+    out = update_general(r["id"], GeneralExpenseUpdate(segment=None, expected_segment="mera_design"))
+    assert out["segment"] is None and out["finance_tx_id"] == "2"
+    assert rep("pnl", "mera_design")["all"]["general_expense"] == 0
+    assert bank() == bank_before
