@@ -588,6 +588,124 @@ def create_offset(body: OffsetIn):
         conn.close()
 
 
+class RecognizeWorkIn(BaseModel):
+    """Признать работу подрядчика по заказу поверх уже внесённой частичной оплаты."""
+    order_id: str
+    master_id: str
+    total: float                       # полная стоимость принятой работы
+    paid_expense_ids: list[str] = []   # уже внесённые выплаты ЭТОЙ работы (расходы заказа)
+    title: str
+    category: str = "work"
+    work_date: Optional[str] = None    # дата приёмки — дата начисления и остатка
+    expected_paid: Optional[float] = None  # сумма выплат, как её видел вызывающий
+    dry_run: bool = False
+
+
+def _master_totals(conn, master: dict) -> dict:
+    t = _totals(_entries(conn, master))
+    return {k: t[k] for k in ("accrued", "paid", "accepted", "balance", "state")}
+
+
+@router.post("/recognize-work", status_code=201)
+def recognize_work(body: RecognizeWorkIn):
+    """Работа принята на total, часть уже выплачена расходами paid_expense_ids (ТЗ Баффета 12.12.2026).
+
+    Одна запись делает три вещи, ни одна не задваивает себестоимость:
+    1) обязательство на total, закрытое как `recognized` («работа принята, долг стоит») —
+       в лицевом счёте начисление total;
+    2) выплаты получают creditor_id (покрытие L1); их settled_by, tx-ссылки (ZenMoney/банк)
+       и суммы не меняются — в ленте они по-прежнему минус «выплата»;
+    3) остаток total − выплаты — расход по заказу settled_by='none' (работа принята, ещё
+       должны): себестоимость растёт ровно до total, в сальдо он не входит (accepted).
+    Итог: себестоимость работы = total, сальдо по ней = total − выплаты.
+    Когда остаток заплатят — у этой строки settled_by none → cash, новый расход не заводить.
+    dry_run=true — то же в транзакции с откатом: ответ показывает сальдо «было → станет»."""
+    from routers.orders import EXPENSE_CATEGORIES
+    if not body.total or body.total <= 0:
+        raise HTTPException(status_code=400, detail="total must be > 0")
+    if body.category not in EXPENSE_CATEGORIES:
+        raise HTTPException(status_code=400, detail=f"category must be one of {'|'.join(EXPENSE_CATEGORIES)}")
+    if not (body.title or "").strip():
+        raise HTTPException(status_code=400, detail="title required")
+    ids = list(dict.fromkeys(body.paid_expense_ids))
+    conn = get_production()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        master = _master(conn, body.master_id)
+        o = conn.execute("SELECT id, number, status FROM orders WHERE id = ? OR number = ?",
+                         (body.order_id, body.order_id)).fetchone()
+        if not o:
+            raise HTTPException(status_code=404, detail="Заказ не найден")
+        paid_rows = []
+        for eid in ids:
+            e = conn.execute("SELECT * FROM expenses WHERE id = ?", (eid,)).fetchone()
+            if not e:
+                raise HTTPException(status_code=404, detail=f"Расход {eid} не найден")
+            e = dict(e)
+            if e["order_id"] != o["id"]:
+                raise HTTPException(status_code=400, detail=f"Расход {eid} не из заказа {o['number']}")
+            if e.get("master_id") != master["id"]:
+                raise HTTPException(status_code=400,
+                                    detail=f"Расход {eid} не привязан к {master['name']} (master_id) — "
+                                           "сначала привяжи выплату к подрядчику")
+            if SETTLED_KIND.get(e.get("settled_by"), "payment") not in ("payment", "offset"):
+                raise HTTPException(status_code=400,
+                                    detail=f"Расход {eid} не выплата (settled_by={e.get('settled_by')}) — "
+                                           "признавать поверх него нечего")
+            if e.get("creditor_id"):
+                raise HTTPException(status_code=409,
+                                    detail={"error": "expense_already_linked", "expense_id": eid,
+                                            "creditor_id": e["creditor_id"],
+                                            "message": "Выплата уже покрывает обязательство — второе начисление задвоит долг"})
+            paid_rows.append(e)
+        paid = round(sum(e["amount"] or 0 for e in paid_rows), 2)
+        if body.expected_paid is not None and abs(body.expected_paid - paid) > 0.005:
+            raise HTTPException(status_code=409, detail={"error": "paid_changed", "current": paid,
+                                                         "message": "Сумма выплат изменилась после чтения"})
+        if paid - body.total > 0.005:
+            raise HTTPException(status_code=400,
+                                detail=f"Выплачено {paid:g} больше стоимости работы {body.total:g} — "
+                                       "переплату оформляй авансом, не признанием")
+        before = _master_totals(conn, master)
+        cid = str(uuid4())
+        conn.execute(
+            """INSERT INTO creditors (id, name, total, paid, description, order_id, due_date, status,
+                                      closed_at, closed_reason)
+               VALUES (?, ?, ?, 0, ?, ?, COALESCE(?, date('now')), 'closed', datetime('now'), 'recognized')""",
+            (cid, master["name"], round(body.total, 2), body.title.strip(), o["id"], body.work_date))
+        audit(conn, "creditor", cid, "create",
+              f"Работа {body.title.strip()} принята на {body.total:g} ₽ ({master['name']}, {o['number']}), "
+              f"выплачено {paid:g}")
+        for e in paid_rows:
+            conn.execute("UPDATE expenses SET creditor_id = ? WHERE id = ?", (cid, e["id"]))
+            audit(conn, "expense", e["id"], "link", f"Выплата {e['amount']:g} ₽ привязана к признанной работе",
+                  before_row=e)
+        rest = round(body.total - paid, 2)
+        accepted = None
+        if rest > 0.005:
+            accepted = _settle_on_order(conn, master=master, order_id=o["id"], amount=rest, settled_by="none",
+                                        creditor_id=cid, title=f"{body.title.strip()} — остаток к оплате",
+                                        category=body.category, happened_at=body.work_date)
+        after = _master_totals(conn, master)
+        result = {"dry_run": body.dry_run, "order_id": o["id"], "order_number": o["number"],
+                  "master_id": master["id"], "creditor_id": cid, "total": round(body.total, 2),
+                  "paid": paid, "rest_accepted": max(rest, 0),
+                  "accepted_expense_id": accepted["id"] if accepted else None,
+                  "linked_expense_ids": [e["id"] for e in paid_rows],
+                  "order_cost_delta": max(rest, 0),
+                  "ledger": {"before": before, "after": after,
+                             "balance_delta": round(after["balance"] - before["balance"], 2)}}
+        if body.dry_run:
+            conn.rollback()
+            for k in ("creditor_id", "accepted_expense_id"):
+                result[k] = None
+        else:
+            conn.commit()
+        return result
+    finally:
+        conn.close()
+
+
 class ContractorPayIn(BaseModel):
     """Оплата, относящаяся к лицевому счёту, а не к заказу.
 

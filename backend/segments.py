@@ -23,6 +23,15 @@ SEGMENTS = {
     "unclassified": "Не классифицировано",
 }
 OPERATING = ("mera_production", "pbpb_catalog", "mera_design", "unclassified")
+# Обратная проекция сегмента на оси (activity, brand) — для общих расходов, у которых
+# сегмент задан явно (expenses.segment), а заказа с activity/brand нет.
+SEGMENT_AXES = {
+    "mera_production": ("production", MERA),
+    "pbpb_catalog": ("production", PBPB),
+    "mera_design": ("design", MERA),
+    "transit": ("transit", None),
+    "unclassified": ("unclassified", None),
+}
 
 
 def _fold(s: str) -> str:

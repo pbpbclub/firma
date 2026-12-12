@@ -27,6 +27,7 @@ from uuid import uuid4
 
 from db import get_production
 from routers.orders import EXPENSE_CATEGORIES
+from segments import SEGMENTS
 
 router = APIRouter()
 
@@ -71,6 +72,8 @@ class GeneralExpenseIn(BaseModel):
     payment_source: Optional[str] = None
     accountable_person_id: Optional[str] = None
     note: Optional[str] = None
+    # Сегмент общего расхода (segments.SEGMENTS) — попадание в сегментный P&L.
+    segment: Optional[str] = None
 
 
 class GeneralExpenseUpdate(BaseModel):
@@ -93,12 +96,15 @@ class GeneralExpenseUpdate(BaseModel):
     payment_source: Optional[str] = None
     accountable_person_id: Optional[str] = None
     note: Optional[str] = None
+    # Сегмент общего расхода (segments.SEGMENTS) — попадание в сегментный P&L.
+    segment: Optional[str] = None
 
 
     expected_amount: Optional[float] = None
     expected_title: Optional[str] = None
     expected_purpose: Optional[str] = None
     expected_supplier: Optional[str] = None
+    expected_segment: Optional[str] = None
 
 
 class WriteOffIn(BaseModel):
@@ -126,6 +132,12 @@ def _validate(body: GeneralExpenseIn, check_amount: bool = True):
         # а чей это аванс — неизвестно (см. routers/ledger.py).
         raise HTTPException(status_code=400,
                             detail=f"purpose={body.purpose} требует master_id (чей это лицевой счёт)")
+    if body.segment is not None and body.segment not in SEGMENTS:
+        raise HTTPException(status_code=400,
+                            detail=f"segment must be one of {'|'.join(SEGMENTS)} or null")
+    if body.segment and body.purpose == "owner_draw":
+        # вывод владельца — изъятие прибыли, а не расход направления
+        raise HTTPException(status_code=400, detail="owner_draw не относится к сегменту")
     if body.payment_source not in (None, "cash_fund", "accountable"):
         raise HTTPException(status_code=400, detail="payment_source must be cash_fund|accountable or empty")
     if body.payment_source == "accountable" and not body.accountable_person_id:
@@ -143,6 +155,7 @@ def list_general(
     date_from: Optional[str] = None,
     date_to: Optional[str] = None,
     with_spent: bool = True,
+    segment: Optional[str] = None,   # сегмент (segments.SEGMENTS) или none — не отнесённые
 ):
     """Траты без заказа. Для stock показываем и остаток (amount), и уже списанное
     в заказы (сумма детей по stock_parent_id) — иначе непонятно, что стало с покупкой."""
@@ -155,6 +168,11 @@ def list_general(
         if purpose:
             sql.append("AND e.purpose = ?")
             params.append(purpose)
+        if segment == "none":
+            sql.append("AND e.segment IS NULL")
+        elif segment:
+            sql.append("AND e.segment = ?")
+            params.append(segment)
         if date_from:
             sql.append("AND e.expense_date >= ?")
             params.append(date_from)
@@ -334,14 +352,14 @@ def create_general(body: GeneralExpenseIn):
         conn.execute(
             """INSERT INTO expenses (id, order_id, title, amount, category, supplier, master_id,
                                      expense_date, source, finance_tx_id, zenmoney_tx_id,
-                                     payment_source, accountable_person_id, purpose, created_at)
-               VALUES (?, NULL, ?, ?, ?, ?, ?, COALESCE(?, date('now')), ?, ?, ?, ?, ?, ?, datetime('now'))""",
+                                     payment_source, accountable_person_id, purpose, segment, created_at)
+               VALUES (?, NULL, ?, ?, ?, ?, ?, COALESCE(?, date('now')), ?, ?, ?, ?, ?, ?, ?, datetime('now'))""",
             (eid, body.title.strip(), body.amount, body.category, body.supplier, body.master_id,
              body.expense_date,
              "bank" if body.finance_tx_id else ("zenmoney" if body.zenmoney_tx_id else "manual"),
              body.finance_tx_id, body.zenmoney_tx_id, body.payment_source,
              body.accountable_person_id if body.payment_source == "accountable" else None,
-             body.purpose)
+             body.purpose, body.segment)
         )
         _sync_cash(conn, eid, body.payment_source, body.amount, body.title.strip(), body.expense_date)
         conn.commit()
@@ -381,6 +399,7 @@ def update_general(expense_id: str, body: GeneralExpenseUpdate):
             zenmoney_tx_id=val("zenmoney_tx_id"),
             payment_source=val("payment_source"),
             accountable_person_id=val("accountable_person_id"),
+            segment=val("segment"),
         )
         _validate(merged, check_amount="amount" in patch)
         wo = conn.execute(
@@ -396,13 +415,14 @@ def update_general(expense_id: str, body: GeneralExpenseUpdate):
         conn.execute(
             """UPDATE expenses SET title = ?, amount = ?, category = ?, supplier = ?, master_id = ?,
                       expense_date = COALESCE(?, expense_date), purpose = ?,
-                      finance_tx_id = ?, zenmoney_tx_id = ?, payment_source = ?, accountable_person_id = ?
+                      finance_tx_id = ?, zenmoney_tx_id = ?, payment_source = ?, accountable_person_id = ?,
+                      segment = ?
                WHERE id = ?""",
             (merged.title.strip(), merged.amount, merged.category, merged.supplier, merged.master_id,
              merged.expense_date, merged.purpose, merged.finance_tx_id, merged.zenmoney_tx_id,
              merged.payment_source,
              merged.accountable_person_id if merged.payment_source == "accountable" else None,
-             expense_id))
+             merged.segment, expense_id))
         _sync_cash(conn, expense_id, merged.payment_source, merged.amount,
                    merged.title.strip(), merged.expense_date)
         conn.commit()

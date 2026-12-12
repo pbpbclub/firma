@@ -22,7 +22,7 @@ from fastapi import APIRouter, HTTPException, Query
 
 import obligations
 from db import get_production
-from segments import SEGMENTS, OPERATING, METHOD, brand_canon, segment_of
+from segments import SEGMENTS, SEGMENT_AXES, OPERATING, METHOD, brand_canon, segment_of
 
 router = APIRouter()
 
@@ -63,7 +63,7 @@ def build(conn, date_from: Optional[str], date_to: Optional[str], view: str = "p
     def slot(groups, key):
         if key not in groups:
             groups[key] = {"key": key, "income": 0.0, "expense": 0.0, "undated_paid_obligations": 0.0,
-                           "receivables": 0.0, "obligations_open": 0.0, "transit_fact_cost": 0.0, "orders_count": 0,
+                           "general_expense": 0.0, "receivables": 0.0, "obligations_open": 0.0, "transit_fact_cost": 0.0, "orders_count": 0,
                            "orders_paid": 0, "_rev_paid": 0.0,
                            "in_by_channel": {}, "out_by_channel": {}}
             if group_by == "segment":
@@ -101,6 +101,28 @@ def build(conn, date_from: Optional[str], date_to: Optional[str], view: str = "p
         for g in slots(o):
             g["expense"] += e["amount"] or 0
             g["out_by_channel"][ch] = g["out_by_channel"].get(ch, 0) + (e["amount"] or 0)
+
+    # Общие расходы, явно отнесённые к сегменту (expenses.segment, 12.12.2026): отклики
+    # Профи.ру под MèRA design и т.п. Не отнесённые (NULL) и выводы владельца сюда не идут.
+    if "segment" in _cols(conn, "expenses"):
+        for e in conn.execute(
+                "SELECT segment, amount, finance_tx_id, zenmoney_tx_id FROM expenses "
+                "WHERE order_id IS NULL AND segment IS NOT NULL AND COALESCE(purpose,'') != 'owner_draw' "
+                "AND substr(expense_date,1,10) BETWEEN ? AND ?", (lo, hi)):
+            seg = e["segment"]
+            act, br = SEGMENT_AXES.get(seg, ("unclassified", None))
+            if activity and act != activity:
+                continue
+            if want_brand is not None and (br or "") != want_brand:
+                continue
+            if segment and seg != segment:
+                continue
+            key = {"segment": seg, "activity": act, "brand": br or "none"}[group_by]
+            ch = "bank" if e["finance_tx_id"] else ("zen" if e["zenmoney_tx_id"] else "manual")
+            for g in (slot(groups, key), slot(buckets, "transit" if seg == "transit" else "operating")):
+                g["expense"] += e["amount"] or 0
+                g["general_expense"] += e["amount"] or 0
+                g["out_by_channel"][ch] = g["out_by_channel"].get(ch, 0) + (e["amount"] or 0)
 
     for c in conn.execute(f"SELECT c.order_id, c.paid FROM creditors c WHERE c.order_id IS NOT NULL "
                           f"AND COALESCE(c.paid,0) > 0 AND {_UNCOVERED}"):
@@ -171,7 +193,8 @@ def build(conn, date_from: Optional[str], date_to: Optional[str], view: str = "p
               "method": METHOD + " Доход — платежи клиентов по дате; расход — расходы по заказам по дате; "
                         "оплаченные обязательства без покрывающего расхода даты не имеют — при периоде "
                         "они в undated_paid_obligations, без периода — в расходе. Дебиторка и обязательства — "
-                        "снимок на сегодня. Средний чек — средняя выручка заказов с платежами в периоде. "
+                        "снимок на сегодня. general_expense — общие расходы без заказа, явно отнесённые к сегменту "
+                        "(expenses.segment), по дате; входят в expense. Средний чек — средняя выручка заказов с платежами в периоде. "
                         "transit_fact_cost — выплаты контрагентам транзита за всё время (_transit_facts: расходы + "
                         "zm_links), без даты; для маржи транзита сверяй с ним, а не только с expense."}
     if view == "dds":

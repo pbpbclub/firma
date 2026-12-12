@@ -2720,3 +2720,24 @@ def ensure_dossier_schema():
         conn.commit()
     finally:
         conn.close()
+
+
+def ensure_expense_segment_schema():
+    """Сегмент у расхода вне заказа (ТЗ Баффета 12.12.2026).
+
+    У заказа сегмент выводится из activity × brand (segments.segment_of), у общего
+    расхода заказа нет — отклики Профи.ру под MèRA design жили «overhead» с меткой
+    в названии и в сегментный P&L не попадали. `expenses.segment` — явная отнесённость
+    общего расхода; NULL = не отнесён (в сегментный отчёт не идёт). У расходов по
+    заказу поле не заполняется: их сегмент — сегмент заказа."""
+    from segments import SEGMENTS
+    conn = get_production()
+    try:
+        cols = {c[1] for c in conn.execute("PRAGMA table_info(expenses)")}
+        if "segment" not in cols:
+            allowed = ",".join(f"'{s}'" for s in SEGMENTS)
+            conn.execute(f"ALTER TABLE expenses ADD COLUMN segment TEXT "
+                         f"CHECK (segment IS NULL OR segment IN ({allowed}))")
+            conn.commit()
+    finally:
+        conn.close()
