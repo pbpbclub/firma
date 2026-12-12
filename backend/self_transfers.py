@@ -139,7 +139,13 @@ def detect(rows: Iterable, scope, self_pats, exclude: Optional[set] = None) -> d
 
 
 def referenced_ids(conn) -> set:
-    """tx_id ZenMoney, у которых уже есть запись Фирмы — автопара их не трогает."""
+    """tx_id ZenMoney, у которых уже есть запись Фирмы — автопара их не трогает.
+
+    Пропускается ТОЛЬКО отсутствующая таблица (нет таблицы — нет и записей). Любой другой сбой
+    (блокировка, нет колонки, битый файл) поднимается: молча пустое множество превратило бы
+    строку с записью Фирмы в «свободную» — она ушла бы в автопару и из разноски, а
+    confirm пропустил бы проверку tx_has_firma_record."""
+    import sqlite3
     ids = set()
     for sql in ("SELECT zenmoney_tx_id FROM expenses WHERE zenmoney_tx_id IS NOT NULL",
                 "SELECT zenmoney_tx_id FROM creditors WHERE zenmoney_tx_id IS NOT NULL",
@@ -150,8 +156,9 @@ def referenced_ids(conn) -> set:
                 "SELECT tx_id FROM zm_unmerged"):
         try:
             ids |= {str(r[0]) for r in conn.execute(sql).fetchall()}
-        except Exception:
-            pass
+        except sqlite3.OperationalError as e:
+            if "no such table" not in str(e):
+                raise
     return ids
 
 

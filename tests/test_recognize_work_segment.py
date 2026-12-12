@@ -71,13 +71,17 @@ def test_признание_без_дубля_себестоимости(env):
 
 def test_повтор_и_переплата_отказ(env):
     from routers.ledger import recognize_work
+    # сумма выплат не та, что видел вызывающий — до первого признания, иначе ответит дубль
+    with pytest.raises(HTTPException) as ex:
+        recognize_work(_body(total=5000, paid_expense_ids=[], expected_paid=7000))
+    assert ex.value.status_code == 409 and ex.value.detail["error"] == "paid_changed"
     recognize_work(_body())
     with pytest.raises(HTTPException) as ex:
         recognize_work(_body())
     assert ex.value.status_code == 409
     with pytest.raises(HTTPException) as ex:
         recognize_work(_body(total=5000, paid_expense_ids=[], expected_paid=7000))
-    assert ex.value.status_code == 409                          # сумма выплат не та, что видел вызывающий
+    assert ex.value.status_code == 409 and ex.value.detail["error"] == "work_already_recognized"
 
 
 def test_сегмент_общего_расхода(env):
