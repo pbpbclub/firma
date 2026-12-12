@@ -1309,6 +1309,7 @@ sudo /bin/cp ig-outreach-logger.zip /opt/firma/frontend/dist/ig-outreach-logger.
   409 `estimate_changed` | `estimate_not_draft` | `estimate_has_obligations` | `order_has_money`
   (последняя смета, а по заказу были платежи/расходы); план — `_resync_order_plan` (смет нет → 0),
   снимок сметы — `audit_log` (estimate/delete → история заказа). Голый `DELETE /sets/{id}` — для UI.
+- **Выписка ZenMoney — `zen_statement`** (12.12.2026, поручение Баффета) → `GET /api/zenmoney/statement?date_from&date_to&direction=in|out|transfer&account&currency&search&offset&limit` (период ≤ года; валюта по умолчанию — все, у ноги своя): строки той же линзы, что лента (`zenmoney._decorate`), + `own_transfer`, `firma[]` (из `alloc_map.build()["map"]`), `available`/`last_sync_at`/`latest_operation_date` — пусто ≠ недоступно (503).
 - **Журнал записей**: неизвестный исход (таймаут/5xx) держит бронь, модель снимает её
   `resolve_unconfirmed_write` после проверки в Фирме. Автор записи — заголовок `X-Firma-Client`
   (yos, warren…), без него `warren`.

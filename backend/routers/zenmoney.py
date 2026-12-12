@@ -215,6 +215,41 @@ def get_balance_at_date(date: str, user=Depends(get_current_user)):
         conn.close()
 
 
+def _decorate(r, scope, currency, rules, route_scope, unmerged) -> dict:
+    """Строка ленты «как видит пользователь»: маска, валюты ног, категория, маршрут.
+    Общая для /transactions и /statement."""
+    split = zm_merge.is_split(r, route_scope, unmerged)
+    # Маска — последним действием: она обнуляет вторую ногу, а это
+    # признак расхода во всём проекте (см. zm_scope.Scope.mask).
+    d = scope.mask(r, split=split)
+    if split:
+        d["unmerged"] = True
+    d["currency"] = currency
+    if not d.get("masked"):
+        # У замаскированной кросс-строки валюты ног проставила сама
+        # маска (вторая нога — None). Пересчёт из сырой строки вернул
+        # бы наружу валюту приватной ноги.
+        d["outcome_currency"] = scope.row_currency(r, "outcome")
+        d["income_currency"] = scope.row_currency(r, "income")
+    d["tags"] = json.loads(d.get("tags") or "[]")
+    resolved = _resolve_payee((d.get("payee") or "").strip(), rules, [])
+    zen_cat = d["tags"][0] if d["tags"] else ""
+    d["display_category"] = resolved.get("category") or _CATEGORY_RU.get(zen_cat) or (zen_cat or None)
+    route = abroad_routes.route_of(r, route_scope, unmerged)
+    if route:
+        d["abroad"] = True
+        if scope.is_owner:
+            d["abroad_route"] = abroad_routes.TITLES[route]
+            title = abroad_routes.TITLES[route]
+            d["display_category"] = (
+                title if route in abroad_routes.SELF_TITLED
+                else f"{ABROAD_LABEL} · {title}")
+        else:
+            # Маршрут, получатель и назначение — личный контур владельца
+            d["payee"], d["comment"], d["display_category"] = ABROAD_LABEL, None, ABROAD_LABEL
+    return d
+
+
 @router.get("/transactions")
 def get_transactions(
     month: Optional[str] = None,
@@ -271,41 +306,118 @@ def get_transactions(
                 continue
             if not scope.visible(r):
                 continue
-            split = zm_merge.is_split(r, route_scope, unmerged)
-            # Маска — последним действием: она обнуляет вторую ногу, а это
-            # признак расхода во всём проекте (см. zm_scope.Scope.mask).
-            d = scope.mask(r, split=split)
-            if split:
-                d["unmerged"] = True
-            d["currency"] = currency
-            if not d.get("masked"):
-                # У замаскированной кросс-строки валюты ног проставила сама
-                # маска (вторая нога — None). Пересчёт из сырой строки вернул
-                # бы наружу валюту приватной ноги.
-                d["outcome_currency"] = scope.row_currency(r, "outcome")
-                d["income_currency"] = scope.row_currency(r, "income")
-            d["tags"] = json.loads(d.get("tags") or "[]")
-            resolved = _resolve_payee((d.get("payee") or "").strip(), rules, [])
-            zen_cat = d["tags"][0] if d["tags"] else ""
-            d["display_category"] = resolved.get("category") or _CATEGORY_RU.get(zen_cat) or (zen_cat or None)
-            route = abroad_routes.route_of(r, route_scope, unmerged)
-            if route:
-                d["abroad"] = True
-                if scope.is_owner:
-                    d["abroad_route"] = abroad_routes.TITLES[route]
-                    title = abroad_routes.TITLES[route]
-                    d["display_category"] = (
-                        title if route in abroad_routes.SELF_TITLED
-                        else f"{ABROAD_LABEL} · {title}")
-                else:
-                    # Маршрут, получатель и назначение — личный контур владельца
-                    d["payee"], d["comment"], d["display_category"] = ABROAD_LABEL, None, ABROAD_LABEL
+            d = _decorate(r, scope, currency, rules, route_scope, unmerged)
             result.append(d)
             if len(result) >= limit:
                 break
         return result
     finally:
         conn.close()
+
+
+@router.get("/statement")
+def get_statement(
+    date_from: str,
+    date_to: str,
+    account: Optional[str] = None,
+    direction: Optional[str] = Query(None, pattern="^(in|out|transfer)$"),
+    currency: Optional[str] = None,
+    search: Optional[str] = None,
+    offset: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=500),
+    user=Depends(get_current_user),
+):
+    """Построчная выписка ZenMoney для разноски (поручение Баффета 12.12.2026).
+
+    Та же линза, что у ленты (`_decorate`: маска, валюты ног, категория), плюс
+    направление строки, признак «перевод между своими» и связь с записью Фирмы
+    (`alloc_map`). Валюта — по умолчанию ВСЕ: у каждой ноги своя. Пустой ответ
+    при `available=true` = операций нет; недоступная база — 503, а не пусто."""
+    import sqlite3
+    from datetime import date as _date
+    import alloc_map
+    try:
+        d1, d2 = _date.fromisoformat(date_from), _date.fromisoformat(date_to)
+    except ValueError:
+        raise HTTPException(400, "date_from/date_to — YYYY-MM-DD")
+    if d1 > d2:
+        raise HTTPException(400, "date_from позже date_to")
+    if (d2 - d1).days > 366:
+        raise HTTPException(400, "период не длиннее года — листай по частям")
+    cur = (currency or "").upper() or None
+    scope = scope_for(user)
+    try:
+        conn = get_zenmoney()
+    except sqlite3.Error as e:
+        raise HTTPException(503, f"zenmoney.db недоступна: {e}")
+    try:
+        frag, fparams = scope.tx_sql()
+        sql = "SELECT * FROM zm_transactions WHERE deleted=0 AND date >= ? AND date <= ?" + frag
+        params = [d1.isoformat(), d2.isoformat(), *fparams]
+        if account:
+            if not scope.title_visible(account):
+                raise HTTPException(404, "счёт не найден среди доступных")
+            sql += " AND (outcome_account LIKE ? OR income_account LIKE ?)"
+            params += [f"%{account}%"] * 2
+        if search:
+            sql += " AND (payee LIKE ? OR comment LIKE ?)"
+            params += [f"%{search}%"] * 2
+        sql += " ORDER BY date DESC, changed DESC, id"
+        rows = conn.execute(sql, params).fetchall()
+        meta = dict(conn.execute("SELECT key, value FROM zm_meta WHERE key IN ('last_success_at')").fetchall())
+        latest = conn.execute("SELECT MAX(date) FROM zm_transactions WHERE deleted=0").fetchone()[0]
+    except sqlite3.Error as e:
+        raise HTTPException(503, f"zenmoney.db недоступна: {e}")
+    finally:
+        conn.close()
+
+    rules = _load_payee_rules()
+    route_scope = scope_for(None, owner=True)
+    unmerged = zm_merge.load_marks()
+    built = alloc_map.build(scope=scope)
+    amap, degraded = built.get("map", {}), built.get("degraded") or []
+    pconn = get_production()
+    try:
+        self_pats = alloc_map.self_patterns(pconn)
+    finally:
+        pconn.close()
+
+    items = []
+    for r in rows:
+        if cur and not scope.row_in_currency(r, cur):
+            continue
+        if not scope.visible(r):
+            continue
+        d = _decorate(r, scope, cur, rules, route_scope, unmerged)
+        inc, out = float(d.get("income") or 0), float(d.get("outcome") or 0)
+        kind = "transfer" if inc > 0 and out > 0 and not d.get("unmerged") else ("in" if inc > 0 else "out")
+        if direction and kind != direction:
+            continue
+        links = amap.get(f"zen:{r['id']}") or []
+        own = (kind == "transfer" or bool(d.get("abroad"))
+               or alloc_map.is_self(d.get("payee"), self_pats)
+               or any(l.get("kind") == "self_transfer" for l in links))
+        items.append({
+            "id": r["id"], "date": d.get("date"), "direction": kind,
+            "outcome": out or None, "outcome_account": d.get("outcome_account") if out else None,
+            "outcome_currency": d.get("outcome_currency") if out else None,
+            "income": inc or None, "income_account": d.get("income_account") if inc else None,
+            "income_currency": d.get("income_currency") if inc else None,
+            "payee": d.get("payee"), "comment": d.get("comment"),
+            "category": d.get("display_category"), "tags": d.get("tags") or [],
+            "own_transfer": own, "masked": bool(d.get("masked")),
+            "repair": r["repair"] if "repair" in r.keys() else None,
+            "firma": [{k: v for k, v in l.items() if v is not None} for l in links],
+        })
+    page = items[offset:offset + limit]
+    return {
+        "available": True, "date_from": d1.isoformat(), "date_to": d2.isoformat(),
+        "currency": cur or "ALL", "total": len(items), "offset": offset,
+        "next_offset": offset + limit if offset + limit < len(items) else None,
+        "last_sync_at": meta.get("last_success_at"), "latest_operation_date": latest,
+        "firma_links_degraded": degraded or None,
+        "items": page,
+    }
 
 
 @router.get("/report")
