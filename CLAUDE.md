@@ -1322,6 +1322,13 @@ sudo /bin/cp ig-outreach-logger.zip /opt/firma/frontend/dist/ig-outreach-logger.
   обязательство на total `closed/recognized` (начисление), выплаты получают `creditor_id` (L1, tx-ссылки
   целы), остаток — расход `settled_by='none'`. Себестоимость = total, сальдо = total − выплаты. Оплату
   остатка — сменой settled_by у этой строки, не новым расходом. Отказы: 409 `expense_already_linked`|`paid_changed`.
+- **Аванс в признании работы и отложенный долг** (12.12.2026, поручение Баффета, Temple):
+  `recognize-work` принимает в `paid_expense_ids` строки `settled_by=advance` (ответ: `paid_cash`/
+  `paid_advance`); 409 `advance_not_backed` (авансом закрыто больше, чем выдано авансов мастеру),
+  `work_already_recognized` (у мастера в заказе уже есть recognized — другая работа `allow_additional`).
+  Долг заказа, ещё не подтверждённый (цена в черновике, счёта нет), — заглушка `snoozes` order:
+  карточка и список отдают `debt` прежним + `receivable` (0 при заглушке) и `debt_hold {until, reason}`.
+  MCP: `hold_order_receivable` (`expected_debt`) / `release_order_receivable`.
 - **Сегмент общего расхода — `expenses.segment`** (12.12.2026, CHECK по `segments.SEGMENTS`, только
   `order_id IS NULL`): `POST/PATCH /general-expenses {segment, expected_segment}`, `?segment=…|none`;
   в `/reports/segments` — по дате в `expense` и отдельно `general_expense` (оси — `segments.SEGMENT_AXES`).

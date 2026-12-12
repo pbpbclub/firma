@@ -46,6 +46,22 @@ PRIORITY_LABELS = {
 }
 
 
+
+def _debt_holds(conn) -> dict:
+    """Долг заказа, отложенный из дебиторки (snoozes entity_type='order'): {order_id: {until, reason}}.
+
+    Заглушка не меняет цену, смету и статус — она говорит «эта сумма — ещё не подтверждённая
+    дебиторка» (ORD-085: цена подрядчика в черновике, счёта и оплат нет). Карточка и список
+    отдают debt как прежде (цена − оплачено) и рядом receivable = 0 + debt_hold — та же
+    граница, что в finance/debtors (там такой заказ уходит в snoozed)."""
+    return {r["entity_id"]: {"until": r["until"], "reason": r["reason"]} for r in conn.execute(
+        "SELECT entity_id, until, reason FROM snoozes WHERE entity_type = 'order' "
+        "AND (until IS NULL OR until >= date('now'))").fetchall()}
+
+
+def _receivable(debt: float, hold) -> float:
+    return 0.0 if hold else debt
+
 @router.get("")
 def list_orders(
     status: Optional[str] = None,
@@ -120,6 +136,7 @@ def list_orders(
         # непокрытые обязательства, тот же инвариант, что в _plan_fact).
         fcosts = _fact_costs(conn, [r["id"] for r in rows])
         out = []
+        holds = _debt_holds(conn)
         from obligations import open_rest_by_order
         try:
             open_rest = open_rest_by_order(conn)   # один coverage на весь список
@@ -153,6 +170,10 @@ def list_orders(
                 "priority_label": PRIORITY_LABELS.get(r["priority"], r["priority"]),
                 # Долг — от той же выручки, что и лестница (для draft-смет это сет, не поле заказа).
                 "debt": round((m["revenue"] or 0) - (r["paid_total"] or 0), 2),
+                # Подтверждённая дебиторка: 0, если долг отложен заглушкой (см. _debt_holds)
+                "receivable": _receivable(round((m["revenue"] or 0) - (r["paid_total"] or 0), 2),
+                                          holds.get(r["id"])),
+                "debt_hold": holds.get(r["id"]),
                 # margin остаётся валовой (значение прежнее) — рядом полная лестница
                 "margin": m["gross_profit"],
                 "gross_profit": m["gross_profit"],
@@ -1278,6 +1299,7 @@ def get_order(order_id: str):
                           "подсказка о завершении не показана", oid)
             open_rest = None
 
+        debt_hold = _debt_holds(conn).get(oid)
         return {
             **order,
             # Цена/себестоимость — из активной сметы, а не из полей заказа: они синкаются
@@ -1293,6 +1315,8 @@ def get_order(order_id: str):
             "paid_total": paid_total,
             # Долг — от той же выручки, что и лестница (для draft-смет это сет, не поле заказа).
             "debt": round((m["revenue"] or 0) - paid_total, 2),
+            "receivable": _receivable(round((m["revenue"] or 0) - paid_total, 2), debt_hold),
+            "debt_hold": debt_hold,
             # margin остаётся валовой (значение прежнее) — рядом полная лестница
             "margin": m["gross_profit"],
             "gross_profit": m["gross_profit"],

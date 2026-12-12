@@ -598,6 +598,7 @@ class RecognizeWorkIn(BaseModel):
     category: str = "work"
     work_date: Optional[str] = None    # дата приёмки — дата начисления и остатка
     expected_paid: Optional[float] = None  # сумма выплат, как её видел вызывающий
+    allow_additional: bool = False     # вторая признанная работа того же мастера в заказе — осознанно
     dry_run: bool = False
 
 
@@ -648,7 +649,8 @@ def recognize_work(body: RecognizeWorkIn):
                 raise HTTPException(status_code=400,
                                     detail=f"Расход {eid} не привязан к {master['name']} (master_id) — "
                                            "сначала привяжи выплату к подрядчику")
-            if SETTLED_KIND.get(e.get("settled_by"), "payment") not in ("payment", "offset"):
+            if SETTLED_KIND.get(e.get("settled_by"), "payment") not in ("payment", "offset") \
+                    and e.get("settled_by") != "advance":
                 raise HTTPException(status_code=400,
                                     detail=f"Расход {eid} не выплата (settled_by={e.get('settled_by')}) — "
                                            "признавать поверх него нечего")
@@ -659,6 +661,33 @@ def recognize_work(body: RecognizeWorkIn):
                                             "message": "Выплата уже покрывает обязательство — второе начисление задвоит долг"})
             paid_rows.append(e)
         paid = round(sum(e["amount"] or 0 for e in paid_rows), 2)
+        # Строка «закрыто авансом» (settled_by=advance, ORD-047 12.12.2026) — часть оплаты этой
+        # работы: деньги ушли раньше авансом, в ленте он минусом, сама строка — accepted (0).
+        # Привязка creditor_id ни суммы, ни settled_by не меняет — минус аванса не задваивается.
+        # Защита: принятых авансом строк у мастера (по всем заказам) не больше выданных авансов,
+        # иначе «аванс» ничем не подкреплён и признание спрятало бы долг.
+        paid_advance = round(sum(e["amount"] or 0 for e in paid_rows if e.get("settled_by") == "advance"), 2)
+        if paid_advance:
+            t = _totals(_entries(conn, master))
+            used = round(sum(x["amount"] for x in _entries(conn, master)
+                             if x["kind"] == "accepted" and x.get("settled_by") == "advance"), 2)
+            if used - t["advance"] > 0.005:
+                raise HTTPException(status_code=409, detail={
+                    "error": "advance_not_backed", "advances_issued": t["advance"], "advance_lines": used,
+                    "message": f"Авансом закрыто {used:g}, а выдано авансов {t['advance']:g} — "
+                               "сначала заведи выдачу аванса (contractor-pay kind=advance)"})
+        dup = conn.execute(
+            """SELECT c.id, c.total, c.description FROM creditors c
+                WHERE c.order_id = ? AND c.closed_reason = 'recognized'
+                  AND (c.name = ? OR EXISTS (SELECT 1 FROM expenses e WHERE e.creditor_id = c.id
+                                                AND e.master_id = ?))""",
+            (o["id"], master["name"], master["id"])).fetchall()
+        if dup and not body.allow_additional:
+            raise HTTPException(status_code=409, detail={
+                "error": "work_already_recognized",
+                "existing": [dict(d) for d in dup],
+                "message": "По этому мастеру в заказе уже есть признанная работа — повтор задвоит "
+                           "начисление. Другая работа — allow_additional=true"})
         if body.expected_paid is not None and abs(body.expected_paid - paid) > 0.005:
             raise HTTPException(status_code=409, detail={"error": "paid_changed", "current": paid,
                                                          "message": "Сумма выплат изменилась после чтения"})
@@ -689,7 +718,8 @@ def recognize_work(body: RecognizeWorkIn):
         after = _master_totals(conn, master)
         result = {"dry_run": body.dry_run, "order_id": o["id"], "order_number": o["number"],
                   "master_id": master["id"], "creditor_id": cid, "total": round(body.total, 2),
-                  "paid": paid, "rest_accepted": max(rest, 0),
+                  "paid": paid, "paid_cash": round(paid - paid_advance, 2), "paid_advance": paid_advance,
+                  "rest_accepted": max(rest, 0),
                   "accepted_expense_id": accepted["id"] if accepted else None,
                   "linked_expense_ids": [e["id"] for e in paid_rows],
                   "order_cost_delta": max(rest, 0),
