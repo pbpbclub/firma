@@ -149,3 +149,45 @@ def test_business_inbox_skips_confirmed_and_auto(env):
     zen.self_transfer_confirm(zen.SelfTransferConfirm(tx_id="s_out", note="Юра подтвердил",
                               expected=zen.SelfTransferExpected(date="2026-12-08", amount=3000)), user=U)
     assert "s_out" not in ids()
+
+
+def test_named_pair_confirmed_symmetrically(env):
+    """review_lite 13.12: pair_tx_id метит обе ноги — вторая не остаётся в разноске."""
+    zen, exp = env["zen"], env["exp"]
+    ids = lambda: {i["id"] for i in exp.inbox(source="zen", date_from="2026-12-01", date_to="2026-12-12",
+                                              search=None, amount_min=None, amount_max=None, show_dismissed=False,
+                                              transaction_id=None, limit=200, user=U)["items"]}
+    zen.self_transfer_confirm(zen.SelfTransferConfirm(tx_id="s_out", note="Юра подтвердил", pair_tx_id="s_in",
+                              expected=zen.SelfTransferExpected(date="2026-12-08", amount=3000)), user=U)
+    m = _smap(env)
+    assert m["s_in"]["status"] == "confirmed" and m["s_in"]["pair_id"] == "s_out"
+    assert m["s_out"]["pair_id"] == "s_in"
+    assert not {"s_out", "s_in"} & ids()
+    st = zen.get_statement("2026-12-01", "2026-12-12", None, None, None, None, 0, 500, user=U)
+    assert next(i for i in st["items"] if i["id"] == "s_in")["own_transfer"] is True
+    # вторая нога уже занята — ни отдельным подтверждением, ни чужой парой
+    with pytest.raises(HTTPException) as e:
+        zen.self_transfer_confirm(zen.SelfTransferConfirm(tx_id="s_in", note="повтор",
+                                  expected=zen.SelfTransferExpected(date="2026-12-08", amount=3000)), user=U)
+    assert e.value.status_code == 409
+    # снятие по второй ноге снимает всю запись
+    zen.self_transfer_unconfirm("s_in", user=U)
+    m = _smap(env)
+    assert "s_in" not in m and "s_out" not in m
+    assert "s_out" in ids()  # разноска расходов — только списания
+
+
+def test_unconfirm_respects_visibility(env, migrated):
+    """review_lite 13.12: узкий доступ не снимает подтверждение по скрытой строке и
+    получает тот же 404, что и на отсутствующей записи."""
+    zen = env["zen"]
+    narrow = {"email": "buh@example.com", "role": "admin"}
+    migrated.execute("INSERT INTO zm_self_transfer (tx_id, note, created_by) VALUES ('g_in', 'владелец', 'owner')")
+    migrated.commit()
+    for tid in ("g_in", "nope"):
+        with pytest.raises(HTTPException) as e:
+            zen.self_transfer_unconfirm(tid, user=narrow)
+        assert e.value.status_code == 404
+    assert migrated.execute("SELECT COUNT(*) FROM zm_self_transfer WHERE tx_id='g_in'").fetchone()[0] == 1
+    zen.self_transfer_unconfirm("g_in", user=U)
+    assert migrated.execute("SELECT COUNT(*) FROM zm_self_transfer WHERE tx_id='g_in'").fetchone()[0] == 0

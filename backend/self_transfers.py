@@ -49,7 +49,15 @@ def load_confirmed(conn=None) -> dict[str, dict]:
     try:
         if not conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='zm_self_transfer'").fetchone():
             return {}
-        return {str(r["tx_id"]): dict(r) for r in conn.execute("SELECT * FROM zm_self_transfer").fetchall()}
+        rows = [dict(r) for r in conn.execute("SELECT * FROM zm_self_transfer").fetchall()]
+        out = {str(r["tx_id"]): r for r in rows}
+        # Названная пара — та же запись с другой стороны: вторая нога подтверждена
+        # симметрично, иначе она остаётся в разноске отдельной деньгой.
+        for r in rows:
+            p = r.get("pair_tx_id")
+            if p and str(p) not in out:
+                out[str(p)] = {**r, "tx_id": str(p), "pair_tx_id": str(r["tx_id"])}
+        return out
     finally:
         if own:
             conn.close()

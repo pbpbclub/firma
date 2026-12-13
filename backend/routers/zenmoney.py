@@ -970,14 +970,24 @@ def self_transfer_confirm(body: SelfTransferConfirm, user=Depends(get_current_us
         if body.tx_id in self_transfers.referenced_ids(conn):
             raise HTTPException(409, {"error": "tx_has_firma_record", "message":
                                       "по строке уже есть запись Фирмы (расход/платёж/проводка) — сначала откатите её"})
-        if conn.execute("SELECT 1 FROM zm_self_transfer WHERE tx_id = ?", (body.tx_id,)).fetchone():
+        # пара подтверждается симметрично (self_transfers.load_confirmed): строка, уже
+        # названная чьей-то парой, тоже «уже подтверждена»
+        if conn.execute("SELECT 1 FROM zm_self_transfer WHERE tx_id = ? OR pair_tx_id = ?",
+                        (body.tx_id, body.tx_id)).fetchone():
             raise HTTPException(409, {"error": "already_confirmed", "message": "строка уже подтверждена"})
         if body.pair_tx_id:
-            pl = self_transfers.home_leg(pair, scope) if pair is not None else None
+            pl = (self_transfers.home_leg(pair, scope)
+                  if pair is not None and scope.visible(pair) and body.pair_tx_id != body.tx_id else None)
             if (not pl or pl["side"] == leg["side"] or pl["account"] == leg["account"]
                     or pl["currency"] != leg["currency"] or abs(pl["amount"] - leg["amount"]) > 0.005):
                 raise HTTPException(409, {"error": "bad_pair", "message":
                                           "пара — встречная одиночная строка на ДРУГОМ своём счёте той же валюты и суммы"})
+            if body.pair_tx_id in self_transfers.referenced_ids(conn):
+                raise HTTPException(409, {"error": "tx_has_firma_record", "message":
+                                          "по строке-паре уже есть запись Фирмы — сначала откатите её"})
+            if conn.execute("SELECT 1 FROM zm_self_transfer WHERE tx_id = ? OR pair_tx_id = ?",
+                            (body.pair_tx_id, body.pair_tx_id)).fetchone():
+                raise HTTPException(409, {"error": "already_confirmed", "message": "строка-пара уже подтверждена"})
         conn.execute("INSERT INTO zm_self_transfer (tx_id, pair_tx_id, note, created_by) VALUES (?, ?, ?, ?)",
                      (body.tx_id, body.pair_tx_id, note, _user_email(user)))
         audit(conn, "zm_self_transfer", body.tx_id, "create",
@@ -994,14 +1004,32 @@ def self_transfer_confirm(body: SelfTransferConfirm, user=Depends(get_current_us
 
 @router.delete("/self-transfers/{tx_id}")
 def self_transfer_unconfirm(tx_id: str, user=Depends(get_current_user)):
-    """Снять подтверждение — строка вернётся в бизнес-разноску (если не автопара)."""
+    """Снять подтверждение — строка вернётся в бизнес-разноску (если не автопара).
+
+    Видимость — как у подтверждения: строку, скрытую линзой (приватные счета),
+    узкий доступ не снимает и по коду ответа о ней не узнаёт (тот же 404).
+    tx_id может быть и названной парой — снимается вся запись, обе ноги."""
+    scope = scope_for(user)
     conn = get_production()
     try:
-        row = conn.execute("SELECT * FROM zm_self_transfer WHERE tx_id = ?", (tx_id,)).fetchone()
+        row = conn.execute("SELECT * FROM zm_self_transfer WHERE tx_id = ? OR pair_tx_id = ?",
+                           (tx_id, tx_id)).fetchone()
+        if row and not scope.is_owner:
+            ids = [i for i in (row["tx_id"], row["pair_tx_id"]) if i]
+            z = get_zenmoney()
+            try:
+                txs = z.execute(f"SELECT * FROM zm_transactions WHERE id IN ({','.join('?' * len(ids))})",
+                                ids).fetchall()
+            finally:
+                z.close()
+            # каждая нога записи должна существовать и быть видна (fail-closed)
+            if len(txs) != len(ids) or not all(scope.visible(t) for t in txs):
+                row = None
         if not row:
             raise HTTPException(404, "подтверждения нет")
-        conn.execute("DELETE FROM zm_self_transfer WHERE tx_id = ?", (tx_id,))
-        audit(conn, "zm_self_transfer", tx_id, "delete", "Подтверждение «перевод себе» снято", before_row=row)
+        conn.execute("DELETE FROM zm_self_transfer WHERE tx_id = ?", (row["tx_id"],))
+        audit(conn, "zm_self_transfer", row["tx_id"], "delete", "Подтверждение «перевод себе» снято"
+              + (f" (вместе с парой {row['pair_tx_id']})" if row["pair_tx_id"] else ""), before_row=row)
         conn.commit()
     finally:
         conn.close()
