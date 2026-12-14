@@ -60,7 +60,8 @@ def _debt_holds(conn) -> dict:
 
 
 def _receivable(debt: float, hold) -> float:
-    return 0.0 if hold else debt
+    # заглушка прячет только неподтверждённую дебиторку (debt > 0); переплата видна всегда
+    return 0.0 if hold and debt > 0 else debt
 
 @router.get("")
 def list_orders(

@@ -982,6 +982,11 @@ def self_transfer_confirm(body: SelfTransferConfirm, user=Depends(get_current_us
                     or pl["currency"] != leg["currency"] or abs(pl["amount"] - leg["amount"]) > 0.005):
                 raise HTTPException(409, {"error": "bad_pair", "message":
                                           "пара — встречная одиночная строка на ДРУГОМ своём счёте той же валюты и суммы"})
+            pair_payee = (pair["payee"] or "").strip()
+            if pair_payee and not is_self(pair_payee, pats):
+                raise HTTPException(409, {"error": "payee_is_third_party", "message":
+                                          f"у строки-пары получатель «{pair_payee}» — не вы; встречный приход/расход "
+                                          "постороннего переводом себе не подтверждается"})
             if body.pair_tx_id in self_transfers.referenced_ids(conn):
                 raise HTTPException(409, {"error": "tx_has_firma_record", "message":
                                           "по строке-паре уже есть запись Фирмы — сначала откатите её"})
