@@ -261,7 +261,13 @@ def inbox(
             # Переводы себе одиночными строками: подтверждённые Юрой и автопары
             # (self_transfers, 12.12.2026) — не деньги дела, в разноску не идут.
             import self_transfers
-            st_skip = self_transfers.excluded_ids(self_transfers.status_map(zscope, date_from, date_to))
+            # Сбой распознавания — fail-open: ничего не прячем (строки остаются в разноске),
+            # признак degraded поднимается, как у неполного набора «уже разнесённых».
+            try:
+                st_skip = self_transfers.excluded_ids(self_transfers.status_map(zscope, date_from, date_to))
+            except Exception:
+                st_skip = set()
+                degraded = True
             CHUNK, offset, done = 500, 0, False
             while not done and len(out) < limit:
                 page = conn.execute(sql, params + [CHUNK, offset]).fetchall()

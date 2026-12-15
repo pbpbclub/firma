@@ -383,7 +383,13 @@ def get_statement(
         pconn.close()
 
     import self_transfers
-    smap = self_transfers.status_map(scope, d1.isoformat(), d2.isoformat())
+    # Пометка «перевод себе» — надстройка над выпиской: её сбой не роняет выписку, а
+    # показывается деградацией (smap пуст → ничего не скрыто, own_transfer по прочим признакам).
+    try:
+        smap = self_transfers.status_map(scope, d1.isoformat(), d2.isoformat())
+    except Exception as e:
+        smap = {}
+        degraded = list(degraded) + [f"self_transfers: {e}"]
 
     items = []
     for r in rows:

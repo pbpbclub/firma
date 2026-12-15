@@ -122,9 +122,16 @@ def detect(rows: Iterable, scope, self_pats, exclude: Optional[set] = None) -> d
         gap = abs((a["date"] - b["date"]).days)
         return gap == 0 or (gap == 1 and a["marked"] and b["marked"])
 
+    # Корзины по сумме в копейках (±1 копейка соседних корзин покрывает EPS): иначе
+    # status_map без периода (alloc_map.build) квадратично перебирал всю историю.
+    by_cents: dict[int, list] = {}
+    for i in ins:
+        by_cents.setdefault(round(i["amount"] * 100), []).append(i)
+
     cand: dict[str, list] = {}
     for o in outs:
-        for i in ins:
+        c0 = round(o["amount"] * 100)
+        for i in (x for k in (c0 - 1, c0, c0 + 1) for x in by_cents.get(k, ())):
             if fits(o, i):
                 cand.setdefault(o["id"], []).append(i)
                 cand.setdefault(i["id"], []).append(o)
