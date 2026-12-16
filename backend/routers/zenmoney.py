@@ -967,6 +967,11 @@ def self_transfer_confirm(body: SelfTransferConfirm, user=Depends(get_current_us
                                   "current": {"date": row["date"], "amount": leg["amount"]}})
     conn = get_production()
     try:
+        # «Строка — не больше чем в одной записи» (ни tx_id, ни pair_tx_id) держится на
+        # SELECT перед INSERT, а UNIQUE поперёк двух колонок SQLite не выразит. Поэтому
+        # проверки и запись — под одной блокировкой записи: иначе два одновременных
+        # подтверждения (X с парой P и сам P) оба проходят проверку и оба пишутся.
+        conn.execute("BEGIN IMMEDIATE")
         pats = self_patterns(conn)
         payee = (row["payee"] or "").strip()
         if payee and not is_self(payee, pats):
@@ -1007,6 +1012,8 @@ def self_transfer_confirm(body: SelfTransferConfirm, user=Depends(get_current_us
               + (f", пара {body.pair_tx_id}" if body.pair_tx_id else ", пары нет") + f" — {note}")
         conn.commit()
     finally:
+        if conn.in_transaction:
+            conn.rollback()   # 409 после BEGIN IMMEDIATE не держит блокировку записи
         conn.close()
     return {"tx_id": body.tx_id, "status": "confirmed", "pair_id": body.pair_tx_id, "note": note,
             "date": row["date"], "side": leg["side"], "account": leg["account"],
@@ -1023,8 +1030,15 @@ def self_transfer_unconfirm(tx_id: str, user=Depends(get_current_user)):
     scope = scope_for(user)
     conn = get_production()
     try:
-        row = conn.execute("SELECT * FROM zm_self_transfer WHERE tx_id = ? OR pair_tx_id = ?",
-                           (tx_id, tx_id)).fetchone()
+        # Своя запись строки важнее записи, где она названа парой; при задвоении
+        # (наследие до BEGIN IMMEDIATE в подтверждении) — отказ, а не снятие наугад.
+        rows = conn.execute("SELECT * FROM zm_self_transfer WHERE tx_id = ? OR pair_tx_id = ? "
+                            "ORDER BY (tx_id = ?) DESC", (tx_id, tx_id, tx_id)).fetchall()
+        if len(rows) > 1 and rows[0]["tx_id"] != tx_id:
+            raise HTTPException(409, {"error": "ambiguous_confirmation", "message":
+                                      "строка названа парой в нескольких подтверждениях — снимите их по tx_id "
+                                      "основной строки", "tx_ids": [r["tx_id"] for r in rows]})
+        row = rows[0] if rows else None
         if row and not scope.is_owner:
             ids = [i for i in (row["tx_id"], row["pair_tx_id"]) if i]
             z = get_zenmoney()
