@@ -1030,14 +1030,16 @@ def self_transfer_unconfirm(tx_id: str, user=Depends(get_current_user)):
     scope = scope_for(user)
     conn = get_production()
     try:
-        # Своя запись строки важнее записи, где она названа парой; при задвоении
-        # (наследие до BEGIN IMMEDIATE в подтверждении) — отказ, а не снятие наугад.
+        # Строка в нескольких записях (наследие до BEGIN IMMEDIATE в подтверждении) —
+        # отказ при ЛЮБОМ задвоении, а не снятие одной записи: load_confirmed отмечает
+        # строку подтверждённой и по своей записи, и по чужой, где она названа парой.
+        # Сними одну — вторая тут же вернёт подтверждение при ответе 200 «снято».
         rows = conn.execute("SELECT * FROM zm_self_transfer WHERE tx_id = ? OR pair_tx_id = ? "
                             "ORDER BY (tx_id = ?) DESC", (tx_id, tx_id, tx_id)).fetchall()
-        if len(rows) > 1 and rows[0]["tx_id"] != tx_id:
+        if len(rows) > 1:
             raise HTTPException(409, {"error": "ambiguous_confirmation", "message":
-                                      "строка названа парой в нескольких подтверждениях — снимите их по tx_id "
-                                      "основной строки", "tx_ids": [r["tx_id"] for r in rows]})
+                                      "строка входит в несколько подтверждений — снимите лишние по их tx_id, "
+                                      "затем эту", "tx_ids": [r["tx_id"] for r in rows]})
         row = rows[0] if rows else None
         if row and not scope.is_owner:
             ids = [i for i in (row["tx_id"], row["pair_tx_id"]) if i]
