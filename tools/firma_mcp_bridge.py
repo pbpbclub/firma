@@ -2,7 +2,8 @@
 """stdio ↔ HTTP мост к MCP Фирмы (firma-mcp, 127.0.0.1:8031) для клиентов вне сервера.
 
 Конструктор на маке (12.12.2026) запускает его через ssh как stdio-сервер MCP:
-    sh -c '{ printf "%s\\n" "$FIRMA_MCP_KEY"; cat; } | ssh hetzner python3 /opt/ai-os/tools/firma_mcp_bridge.py'
+    FIRMA_MCP_KEY=… python3 firma_mcp_client.py hetzner     # tools/firma_mcp_client.py, с 18.12.2026
+(прежняя связка `sh -c '{ printf …; cat; } | ssh …'` не замечала обрыва ssh — вызов висел 30 минут)
 ПЕРВАЯ строка stdin — ключ доступа (не в argv: аргументы видны всем в ps). Дальше — JSON-RPC
 построчно, как в stdio-транспорте MCP; каждое сообщение уходит POST'ом, ответ — строкой в stdout.
 Права решает сам firma-mcp по ключу (SCOPED_KEYS в firma_mcp.py) — мост ничего не фильтрует.
@@ -14,6 +15,7 @@ import urllib.error
 import urllib.request
 
 URL = "http://127.0.0.1:8031/mcp"
+TIMEOUT = 40   # с; сам firma-mcp ждёт API по 15 с на запрос. Меньше предела firma_mcp_client (60)
 
 
 def reply_error(msg, text):
@@ -40,14 +42,15 @@ def main():
             continue
         req = urllib.request.Request(URL, data=line.encode(), headers=headers, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=120) as resp:
+            with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
                 body = resp.read().decode()
         except urllib.error.HTTPError as exc:
             text = "доступ запрещён: неверный ключ" if exc.code == 401 else f"firma-mcp ответил {exc.code}"
             reply_error(msg, text)
             continue
         except Exception as exc:  # сеть/таймаут — модели честный отказ, мост живёт дальше
-            reply_error(msg, f"firma-mcp недоступен: {type(exc).__name__}")
+            reply_error(msg, f"firma-mcp не ответил ({type(exc).__name__}, предел {TIMEOUT} с). Поиск можно повторить; "
+                             "если это была запись — исход неизвестен, сначала проверь её в Фирме.")
             continue
         if body.strip():
             sys.stdout.write(body.strip() + "\n")

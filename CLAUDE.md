@@ -1348,8 +1348,10 @@ sudo /bin/cp ig-outreach-logger.zip /opt/firma/frontend/dist/ig-outreach-logger.
   (клиент, набор инструментов); `tools/list` и `tools/call` режутся по набору (`ALLOWED_TOOLS`), имя
   клиента берётся от ключа, не из заголовка. Конструктору: search_orders, search_reference,
   create_customer, create_order_record (+activity, price_plan — `POST /orders` принимает `price_plan`),
-  resolve_unconfirmed_write. Ключ — `/etc/firma-mcp-blender.key` (root 600). С мака ходит stdio-мостом
-  `tools/firma_mcp_bridge.py` → `/opt/ai-os/tools/` (первая строка stdin — ключ, не argv).
+  resolve_unconfirmed_write. Ключ — `/etc/firma-mcp-blender.key` (root 600). С мака ходит `tools/firma_mcp_client.py`
+  (на маке; ssh с keepalive, предел 60 с, сам переподключается, запросы не повторяет) → stdio-мост
+  `tools/firma_mcp_bridge.py` (предел 40 с; первая строка stdin — ключ, не argv). Оба лежат в
+  `/opt/ai-os/tools/`. Прежнюю связку `{ printf; cat; } | ssh` не возвращать: обрыва ssh она не видит.
   Новый инструмент Конструктору — только строкой в его наборе, по решению Юры.
 - **Журнал записей**: неизвестный исход (таймаут/5xx) держит бронь, модель снимает её
   `resolve_unconfirmed_write` после проверки в Фирме. Автор записи — заголовок `X-Firma-Client`
