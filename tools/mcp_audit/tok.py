@@ -21,7 +21,8 @@ CLI = ROOT / "backend" / "scripts" / "service_token.py"
 
 def _private_dir(d: Path) -> None:
     """Каталог под секрет — только свой и 0700. Чужой или symlink — отказ (code_rules:225):
-    иначе на общем /tmp заранее созданный кем-то /tmp/mcpaudit отдаёт ему токен."""
+    иначе на общем /tmp заранее созданный кем-то /tmp/mcpaudit отдаёт ему токен.
+    Права существующего каталога не меняем: от root это мог бы быть сам /tmp, от claude-runner — репо."""
     try:
         os.mkdir(d, 0o700)
     except FileExistsError:
@@ -31,8 +32,10 @@ def _private_dir(d: Path) -> None:
         raise RuntimeError(f"{d} — не каталог (symlink?), писать туда секрет нельзя")
     if st.st_uid != os.getuid():
         raise RuntimeError(f"{d} принадлежит uid {st.st_uid}, не мне — выбери другой --out")
-    if stat.S_IMODE(st.st_mode) != 0o700:
-        os.chmod(d, 0o700)  # каталог мой и не symlink — сузить права безопасно
+    mode = stat.S_IMODE(st.st_mode)
+    if mode & 0o077:
+        raise RuntimeError(f"{d} открыт другим (права {mode:04o}) — укажи --out в новом каталоге; "
+                           f"если каталог только под стенд, закрой его сам: chmod 700 {d}")
 
 
 def _write_secret(path: Path, data: str) -> None:

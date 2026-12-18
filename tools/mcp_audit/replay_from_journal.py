@@ -41,8 +41,10 @@ def main():
         m = re.search(r"GET\s*(http\S+?)\"HTTP", joined.replace(" ", ""))
         if not m:
             continue
-        url = up.unquote(m.group(1).split("/api/", 1)[-1])
-        path, _, qs = url.partition("?")
+        # Делим ещё закодированный URL: parse_qsl декодирует сам, повторный unquote до него
+        # превратил бы «&», «+» и «%» внутри запроса в разметку строки.
+        path, _, qs = m.group(1).split("/api/", 1)[-1].partition("?")
+        path = up.unquote(path)
         q = dict(up.parse_qsl(qs))
         case = None
         if path == "orders" and "search" in q and q.get("archived") == "false":
