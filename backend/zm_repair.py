@@ -25,7 +25,11 @@ fail-closed: неизвестный и неоднозначный счёт не 
 через человека (≈32 ₽/₾), склейка по смыслу верна.
 🔒 Ремонт переназывает, денег не двигает: обороты каждого счёта до и после равны.
 🔒 Строку, на которую уже ссылается запись Фирмы, ремонт не скрывает: такой случай
-идёт в отчёт со статусом `skipped`, а не молча ломает разноску.
+идёт в отчёт со статусом `skipped`, а не молча ломает разноску. Если перевод после
+ремонта остаётся видимым одной ногой, мешает только запись о СНЯТОЙ ноге: запись об
+оставшейся — обычная разноска уже исправленной строки, ремонт она не отменяет.
+🔒 Предохранители (ссылки, выключатели) прочитаны не все — ремонт не применяется и
+не кешируется: неполный список запретов неотличим от разрешения.
 
 Как применяется: `install(conn)` из `db.get_zenmoney()` создаёт на соединении
 TEMP VIEW `zm_transactions`. SQLite ищет неквалифицированное имя сначала в temp,
@@ -57,6 +61,18 @@ OWN_MARKS = ("банк", "bank", "avosend", "золотая корона", "koro
 
 MAX_CHANGED_GAP = 86400          # след склейки — в пределах суток от перевода
 CACHE_TTL = 600                  # реестр счетов/ссылки Фирмы перечитываются раз в 10 мин
+
+# О какой ноге строки говорит запись Фирмы (kind из alloc_map). Пусто — запись
+# возможна только на одноногой строке, то есть сделана уже после ремонта.
+# Незнакомый вид — обе ноги: ремонт уступает.
+BOTH_LEGS = frozenset(("income", "outcome"))
+_REF_SIDES = {
+    "expense": frozenset(("outcome",)), "ledger": frozenset(("outcome",)),
+    "zm_link": frozenset(("outcome",)), "creditor": frozenset(("outcome",)),
+    "dismissed": frozenset(("outcome",)),       # zen скрывают только из инбокса списаний
+    "payment": frozenset(("income",)),
+    "self_transfer": frozenset(),
+}
 
 _FIX_COLS = ("deleted", "income", "outcome", "income_account", "outcome_account",
              "income_account_id", "outcome_account_id")
@@ -101,13 +117,14 @@ def _home(scope, title):
     return a
 
 
-def detect(rows, scope, self_pats, referenced: set | None = None,
+def detect(rows, scope, self_pats, referenced: dict | None = None,
            keep: set | None = None) -> list[dict]:
     """Ремонты по строкам zm_transactions (все, включая удалённые).
 
     Возвращает список `{kind, status, reason, transfer_id, date, ..., fixes}`, где
-    `fixes` — {id: {колонка: значение, "repair": код}} для применённых ремонтов."""
-    referenced = referenced or set()
+    `fixes` — {id: {колонка: значение, "repair": код}} для применённых ремонтов.
+    `referenced` — {id: ноги, о которых говорят записи Фирмы}."""
+    referenced = referenced or {}
     keep = keep or set()
     rows = [dict(r) for r in rows]
 
@@ -192,6 +209,9 @@ def detect(rows, scope, self_pats, referenced: set | None = None,
 
         # `guard` — строки, чей смысл ремонт меняет: если на них уже стоит запись
         # Фирмы, ремонт не применяется (иначе разноска повиснет на исчезнувшем).
+        # `lost` — снятая нога, если строка из guard остаётся видимой; None — она
+        # скрывается целиком, и мешает любая запись.
+        lost = None
         if sib is not None:
             acc_key = "outcome_account" if bad == "outcome" else "income_account"
             guard = [sib["id"]]
@@ -215,11 +235,13 @@ def detect(rows, scope, self_pats, referenced: set | None = None,
                 fixes[t["id"]] = {"deleted": 1, "repair": FALSE_TRANSFER}
                 rep["hidden"] = [_brief(t)]
             elif d_out:            # перевод унаследовал приход — остаётся приходом
+                lost = "outcome"
                 fixes[t["id"]] = {"outcome": 0.0, "outcome_account": t["income_account"],
                                   "repair": FALSE_TRANSFER}
                 if "outcome_account_id" in t:
                     fixes[t["id"]]["outcome_account_id"] = t.get("income_account_id")
             else:                  # перевод унаследовал расход — остаётся расходом
+                lost = "income"
                 fixes[t["id"]] = {"income": 0.0, "income_account": t["outcome_account"],
                                   "repair": FALSE_TRANSFER}
                 if "income_account_id" in t:
@@ -227,11 +249,11 @@ def detect(rows, scope, self_pats, referenced: set | None = None,
             guard = [t["id"]]
             claim = [x["id"] for x in restored]
 
+        blocked = [g for g in guard if g in referenced and (lost is None or lost in referenced[g])]
         if t["id"] in keep:
             rep.update(status="skipped", reason="keep")
-        elif any(g in referenced for g in guard):
-            rep.update(status="skipped", reason="referenced",
-                       referenced=[g for g in guard if g in referenced])
+        elif blocked:
+            rep.update(status="skipped", reason="referenced", referenced=blocked)
         else:
             rep.update(status="applied", fixes=fixes)
             used.update(claim)
@@ -246,32 +268,48 @@ def _brief(r) -> dict:
 
 
 # ── входные данные Фирмы ────────────────────────────────────────────────────
-def _firma_inputs() -> tuple[list, set, set]:
-    """(self_patterns, ссылки `zen:` из записей Фирмы, opt-out). Любая таблица
-    может отсутствовать (тесты, свежая база) — тогда её вклад пуст."""
+def _table_rows(conn, table: str) -> list:
+    """Строки таблицы; нет таблицы (миграция не доехала) — пусто. Прочие ошибки
+    (блокировка, I/O) летят наружу: они не значат «запретов нет»."""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+        return []
+    return conn.execute(f"SELECT * FROM {table}").fetchall()
+
+
+def _note_sides(note: dict) -> frozenset:
+    """Нога строки, о которой говорит запись из карты разноски."""
+    if note["kind"] == "accountable":
+        return frozenset(("outcome",)) if note.get("op_kind") == "issue" else frozenset(("income",))
+    return _REF_SIDES.get(note["kind"], BOTH_LEGS)
+
+
+def _firma_inputs() -> tuple[list, dict, set]:
+    """(self_patterns, {tx_id: ноги} из записей Фирмы, opt-out). Источник не
+    прочитан — исключение: ремонт по неполным запретам не применяется."""
     from db import get_production
     import alloc_map
+    import third_party
+    refs: dict[str, set] = {}
     conn = get_production()
     try:
         pats = alloc_map.self_patterns(conn)
-        keep: set = set()
-        refs: set = set()
-        for sql in ("SELECT tx_id FROM zm_merge_keep",
-                    "SELECT tx_id FROM zm_unmerged",
-                    "SELECT tx_id FROM zm_third_party"):
-            try:
-                ids = {str(r[0]) for r in conn.execute(sql).fetchall()}
-            except Exception:
-                continue
-            (keep if "keep" in sql else refs).update(ids)
+        keep = {str(r["tx_id"]) for r in _table_rows(conn, "zm_merge_keep")}
+        for r in _table_rows(conn, "zm_unmerged"):
+            refs.setdefault(str(r["tx_id"]), set()).update(BOTH_LEGS)
+        for r in _table_rows(conn, "zm_third_party"):
+            refs.setdefault(str(r["tx_id"]), set()).add(third_party.SIDE[r["direction"]])
     finally:
         conn.close()
-    try:
-        amap = alloc_map.build(with_transactions=False).get("map", {})
-        refs.update(k[4:] for k in amap if k.startswith("zen:"))
-    except Exception as e:  # noqa: BLE001 — без ссылок ремонт осторожнее не станет
-        logger.warning("zm_repair: карта разноски недоступна (%s) — ремонт пропущен", e)
-        raise
+    built = alloc_map.build(with_transactions=False)
+    # finance.db даёт только ключи `bank:` — на ремонт ZenMoney её сбой не влияет.
+    broken = [d for d in built["degraded"] if d.split(":", 1)[0] != "finance"]
+    if broken:
+        raise RuntimeError(f"карта разноски неполна: {'; '.join(broken)}")
+    for k, notes in built["map"].items():
+        if k.startswith("zen:"):
+            sides = refs.setdefault(k[4:], set())
+            for n in notes:
+                sides.update(_note_sides(n))
     return pats, refs, keep
 
 

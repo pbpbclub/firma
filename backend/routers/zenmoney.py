@@ -10,11 +10,13 @@ from zm_scope import ABROAD_LABEL, CURRENCY_SIGNS, scope_for
 import abroad_routes
 import zm_merge
 import json
+import logging
 import re
 import subprocess
 from datetime import datetime, timedelta
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 def _is_transfer(row) -> bool:
@@ -810,6 +812,20 @@ class MergeKeepBody(BaseModel):
     note: Optional[str] = None
 
 
+def _current_repairs() -> list[dict]:
+    """Ремонты склеек; предохранители не прочитаны — 503, а не «ремонтов нет»."""
+    import zm_repair
+    conn = get_zenmoney(repair=False)
+    try:
+        return zm_repair.current(conn)
+    except Exception as e:
+        logger.warning("merge-repairs: список исправлений не посчитан (%s)", e)
+        raise HTTPException(status_code=503, detail="Список исправлений склеек сейчас не посчитать: "
+                                                    "источник недоступен, повтори позже")
+    finally:
+        conn.close()
+
+
 @router.get("/merge-repairs")
 def merge_repairs(fixes: bool = False, user=Depends(require_owner)):
     """Что исправлено на чтении: ZenMoney склеил в перевод не ту операцию
@@ -824,11 +840,7 @@ def merge_repairs(fixes: bool = False, user=Depends(require_owner)):
     zenmoney.db напрямую (`weekly_report.py`, `zm_reconcile.py`). Своё правило там не
     заводится — только наложение."""
     import zm_repair
-    conn = get_zenmoney(repair=False)
-    try:
-        reps = zm_repair.current(conn)
-    finally:
-        conn.close()
+    reps = _current_repairs()
     items = []
     for r in sorted(reps, key=lambda r: r["date"], reverse=True):
         d = {k: v for k, v in r.items() if k != "fixes"}
@@ -846,8 +858,14 @@ def merge_repairs(fixes: bool = False, user=Depends(require_owner)):
 
 @router.put("/merge-repairs/{tx_id}/keep")
 def merge_repair_keep(tx_id: str, body: MergeKeepBody, user=Depends(require_owner)):
-    """Не исправлять эту склейку — читать строку так, как её отдал ZenMoney."""
+    """Не исправлять эту склейку — читать строку так, как её отдал ZenMoney.
+
+    `tx_id` — `transfer_id` из списка исправлений; любой другой id ничего не
+    выключил бы, поэтому 404, а не «keep: true»."""
     import zm_repair
+    if tx_id not in {r["transfer_id"] for r in _current_repairs()}:
+        raise HTTPException(status_code=404, detail="Исправления с таким transfer_id нет — "
+                                                    "возьми его из списка merge-repairs")
     conn = get_production()
     try:
         conn.execute("INSERT OR REPLACE INTO zm_merge_keep (tx_id, note, created_by) VALUES (?, ?, ?)",

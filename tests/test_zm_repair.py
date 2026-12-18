@@ -54,6 +54,7 @@ def zm(migrated, tmp_path, monkeypatch):
     z.execute("CREATE TABLE zm_transactions (id TEXT PRIMARY KEY, date TEXT, income REAL, outcome REAL,"
               " income_account TEXT, outcome_account TEXT, payee TEXT, comment TEXT, tags TEXT,"
               " deleted INTEGER DEFAULT 0, changed INTEGER, income_account_id TEXT, outcome_account_id TEXT)")
+    z.execute("CREATE TABLE zm_links (zm_tx_id TEXT, order_id TEXT, contractor_name TEXT, note TEXT)")
     z.executemany("INSERT INTO zm_accounts (id,title,type,balance) VALUES (?,?,'ccard',0)",
                   [(a, t) for a, t, _, _ in ACC])
     ids = {t: a for a, t, _, _ in ACC}
@@ -203,3 +204,82 @@ def test_api_fixes_for_fin_agent(zm):
     assert by_id["self1"]["deleted"] == 1
     assert by_id["t2"]["outcome_account"] == "Black"
     assert "fixes" not in merge_repairs(fixes=False, user=None)
+
+
+def test_allocating_repaired_row_keeps_repair(zm, migrated):
+    """Исправили → разнесли оставшуюся ногу → пересчитали: ремонт стоит."""
+    migrated.execute("INSERT INTO zm_third_party (tx_id, person, direction) VALUES ('t3', 'X', 'received')")
+    migrated.commit()
+    zm.invalidate()
+    assert _reps(zm)["t3"]["status"] == "applied"
+    live = _live()
+    assert "mb" in live and live["t3"]["outcome"] == 0
+
+
+def test_payment_on_repaired_row_keeps_repair(zm, migrated):
+    migrated.execute("PRAGMA foreign_keys = OFF")
+    migrated.execute("INSERT INTO payments (id, order_id, amount, paid_at, zenmoney_tx_id)"
+                     " VALUES ('p1', 'o1', 2200, '2026-10-02', 't3')")
+    migrated.commit()
+    zm.invalidate()
+    assert _reps(zm)["t3"]["status"] == "applied"
+
+
+def test_reference_to_lost_leg_blocks_repair(zm, migrated):
+    """Запись о ноге, которую ремонт снимает с перевода, по-прежнему его держит."""
+    migrated.execute("INSERT INTO zm_third_party (tx_id, person, direction) VALUES ('t3', 'X', 'given')")
+    migrated.commit()
+    zm.invalidate()
+    rep = _reps(zm)["t3"]
+    assert rep["status"] == "skipped" and rep["referenced"] == ["t3"]
+
+
+@pytest.mark.parametrize("source, applied", [("zenmoney", False), ("self_transfers", False), ("finance", True)])
+def test_degraded_alloc_map(zm, monkeypatch, source, applied):
+    """Ссылки `zen:` неполны — ремонта нет; банк к ним отношения не имеет."""
+    import alloc_map
+    monkeypatch.setattr(alloc_map, "build", lambda **kw: {"map": {}, "degraded": [f"{source}: database is locked"]})
+    zm.invalidate()
+    assert ("prun" in _live()) is applied
+    assert (zm._cache["result"] is not None) is applied
+
+
+def test_locked_guard_table_is_not_empty(zm, monkeypatch):
+    """«database is locked» на выключателе — не «запретов нет»; сбой не кешируется."""
+    from fastapi import HTTPException
+    from routers.zenmoney import merge_repairs
+    real = zm._table_rows
+
+    def locked(conn, table):
+        if table == "zm_merge_keep":
+            raise sqlite3.OperationalError("database is locked")
+        return real(conn, table)
+    monkeypatch.setattr(zm, "_table_rows", locked)
+    zm.invalidate()
+    assert "prun" not in _live()
+    with pytest.raises(HTTPException) as e:
+        merge_repairs(fixes=False, user=None)
+    assert e.value.status_code == 503
+    monkeypatch.setattr(zm, "_table_rows", real)
+    assert "prun" in _live()
+
+
+def test_missing_guard_table_is_empty(zm, migrated):
+    migrated.execute("DROP TABLE zm_unmerged")
+    migrated.commit()
+    zm.invalidate()
+    assert "prun" in _live()
+
+
+def test_keep_accepts_only_transfer_id(zm, migrated):
+    from fastapi import HTTPException
+    from routers.zenmoney import MergeKeepBody, merge_repair_keep
+    zm.invalidate()
+    for bad in ("prun", "self1", "nope"):
+        with pytest.raises(HTTPException) as e:
+            merge_repair_keep(bad, MergeKeepBody(), user=None)
+        assert e.value.status_code == 404
+    assert migrated.execute("SELECT COUNT(*) FROM zm_merge_keep").fetchone()[0] == 0
+    assert merge_repair_keep("t1", MergeKeepBody(), user=None)["keep"] is True
+    assert "prun" not in _live()
+    assert merge_repair_keep("t1", MergeKeepBody(), user=None)["keep"] is True   # повтор безопасен
