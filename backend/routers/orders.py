@@ -2416,6 +2416,9 @@ def patch_extra(order_id: str, extra_id: str, body: ExtraPatch):
             fields[k] = round(fields[k], 2)
     conn = get_production()
     try:
+        # Блокировка записи ДО чтения строки: иначе два PATCH с одинаковым expected оба
+        # проходят сверку, и второй молча затирает первый. Отказ снимает её в conn.close().
+        conn.execute("BEGIN IMMEDIATE")
         oid = _resolve_order(conn, order_id)
         row = conn.execute("SELECT * FROM order_extras WHERE id = ? AND order_id = ?",
                            (extra_id, oid)).fetchone()
