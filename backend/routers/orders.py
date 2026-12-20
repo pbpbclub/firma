@@ -1761,6 +1761,9 @@ def patch_classification(order_id: str, body: ClassificationPatch):
         raise HTTPException(status_code=400, detail="Нечего менять: передай activity и/или brand")
     conn = get_production()
     try:
+        # Блокировка записи ДО чтения: сверка expected и UPDATE — одна транзакция, иначе два
+        # PATCH с одинаковым expected оба проходят сверку и второй затирает первый (как patch_extra).
+        conn.execute("BEGIN IMMEDIATE")
         r = conn.execute("SELECT * FROM orders WHERE id = ? OR number = ?", (order_id, order_id)).fetchone()
         if not r:
             raise HTTPException(status_code=404, detail="Not found")
@@ -1797,7 +1800,9 @@ def patch_classification(order_id: str, body: ClassificationPatch):
 
 class TermsExpected(BaseModel):
     price_plan: float
-    discount: float = 0
+    # Не прислано — скидка не сверяется (раньше дефолт 0 давал ложный 409 у каждого заказа
+    # со скидкой при правке одной цены). Правка самой скидки без expected.discount — 400.
+    discount: Optional[float] = None
 
 
 class TermsPatch(BaseModel):
@@ -1817,13 +1822,18 @@ def patch_terms(order_id: str, body: TermsPatch):
         v = getattr(body, k)
         if k in sent and (v is None or v < 0):
             raise HTTPException(status_code=400, detail=f"{k} должен быть числом ≥ 0")
+    if "discount" in sent and body.expected.discount is None:
+        raise HTTPException(status_code=400, detail="Меняешь скидку — передай expected.discount (текущую скидку)")
     conn = get_production()
     try:
+        # Блокировка записи ДО чтения — см. patch_classification.
+        conn.execute("BEGIN IMMEDIATE")
         r = conn.execute("SELECT * FROM orders WHERE id = ? OR number = ?", (order_id, order_id)).fetchone()
         if not r:
             raise HTTPException(status_code=404, detail="Not found")
         if abs((r["price_plan"] or 0) - body.expected.price_plan) > 0.005 \
-                or abs((r["discount"] or 0) - body.expected.discount) > 0.005:
+                or (body.expected.discount is not None
+                    and abs((r["discount"] or 0) - body.expected.discount) > 0.005):
             raise HTTPException(status_code=409, detail={
                 "code": "terms_changed",
                 "current": {"price_plan": r["price_plan"] or 0, "discount": r["discount"] or 0},
