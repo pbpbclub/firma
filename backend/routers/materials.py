@@ -19,12 +19,31 @@ router = APIRouter()
 SUPPLIER_LABEL = {"vrep": "ВРЭП", "metplus": "Металлинвест"}
 
 
+SUPPLIER_ALIASES = {"vrep": "vrep", "врэп": "vrep", "metplus": "metplus", "металлинвест": "metplus"}
+
+
+def supplier_code(value: Optional[str]) -> Optional[str]:
+    """vrep|metplus|ВРЭП|Металлинвест → код prices.supplier; иное — как есть (в нижнем регистре)."""
+    if not value:
+        return None
+    v = value.strip().lower()
+    return SUPPLIER_ALIASES.get(v, v)
+
+
 def _supplier_prices(mconn, code: str):
-    """Все актуальные цены по карточке, отсортированы дешёвая→дорогая."""
+    """Актуальные цены по карточке: ПОСЛЕДНЯЯ строка прайса каждой связки
+    (поставщик, позиция), дешёвая→дорогая.
+
+    prices — это история (строка на каждую загрузку прайса). До 21.12.2026 здесь
+    отдавалась вся история по цене: «лучшей» становилась майская цена Металлинвеста,
+    а свежий ВРЭП тонул за 175 строками (поручение Баффета, PROF-40x40x1.5)."""
     rows = mconn.execute(
         """SELECT p.supplier, p.price, p.unit, p.price_date
            FROM links l JOIN prices p ON p.supplier = l.supplier AND p.name = l.supplier_name
            WHERE l.code = ? AND p.price IS NOT NULL
+             AND p.id = (SELECT p2.id FROM prices p2
+                         WHERE p2.supplier = p.supplier AND p2.name = p.name AND p2.price IS NOT NULL
+                         ORDER BY p2.price_date DESC, p2.id DESC LIMIT 1)
            ORDER BY p.price ASC""",
         (code,),
     ).fetchall()
@@ -47,8 +66,12 @@ def cheapest_price(mconn, code: str):
 
 
 @router.get("/search")
-def search_materials(q: Optional[str] = None, limit: int = Query(40, le=200)):
-    """Поиск по номенклатуре с подстановкой самой дешёвой цены (для автоподбора в смете)."""
+def search_materials(q: Optional[str] = None, limit: int = Query(40, le=200),
+                     supplier: Optional[str] = None):
+    """Поиск по номенклатуре с подстановкой самой дешёвой актуальной цены (для автоподбора в смете).
+    supplier (vrep|metplus|ВРЭП|Металлинвест) — только карточки этого поставщика, цена и
+    дата — его последнее предложение."""
+    sup = supplier_code(supplier)
     mconn = get_materials()
     try:
         # Cyrillic: SQLite LIKE фолдит только ASCII → фильтруем в Python (каталог небольшой).
@@ -56,10 +79,17 @@ def search_materials(q: Optional[str] = None, limit: int = Query(40, le=200)):
         rows = mconn.execute("SELECT code, title, unit, mine FROM catalog ORDER BY mine DESC, title").fetchall()
         if q:
             rows = [r for r in rows if textsearch.matches(q, r["title"], r["code"])]
-        rows = rows[:limit]
+        if not sup:
+            rows = rows[:limit]
         out = []
         for r in rows:
+            if sup and len(out) >= limit:
+                break
             prices = _supplier_prices(mconn, r["code"])
+            if sup:
+                prices = [p for p in prices if p["supplier"] == sup]
+                if not prices:
+                    continue
             best = prices[0] if prices else None
             out.append({
                 # поля совместимы с пикером материала (MaterialTitle/onPickMaterial)

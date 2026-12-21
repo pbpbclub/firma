@@ -1353,6 +1353,11 @@ sudo /bin/cp ig-outreach-logger.zip /opt/firma/frontend/dist/ig-outreach-logger.
   `tools/firma_mcp_bridge.py` (предел 40 с; первая строка stdin — ключ, не argv). Оба лежат в
   `/opt/ai-os/tools/`. Прежнюю связку `{ printf; cat; } | ssh` не возвращать: обрыва ssh она не видит.
   Новый инструмент Конструктору — только строкой в его наборе, по решению Юры.
+- **Прайсы: последняя цена, не история** (21.12.2026, поручение Баффета): `materials._supplier_prices`
+  берёт ПОСЛЕДНЮЮ строку `prices` каждой связки (поставщик, позиция) — раньше отдавал всю историю по
+  цене, и «лучшей» была майская цена Металлинвеста (cost-fill тоже). `GET /materials/search?supplier=
+  vrep|metplus|ВРЭП|Металлинвест` — только его позиции, его последнее предложение с датой; MCP —
+  `search_reference(reference=materials, supplier=vrep)`.
 - **Журнал записей**: неизвестный исход (таймаут/5xx) держит бронь, модель снимает её
   `resolve_unconfirmed_write` после проверки в Фирме. Автор записи — заголовок `X-Firma-Client`
   (yos, warren…), без него `warren`.

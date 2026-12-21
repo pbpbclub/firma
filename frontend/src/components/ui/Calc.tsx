@@ -62,8 +62,8 @@ export function CalcSection({ label, addLabel, onAdd, children, readOnly }: {
 
 /** Самая дешёвая цена по каждому ПОСТАВЩИКУ.
  *
- *  materials.search.alternatives — это вся история цен по коду, отсортированная по
- *  возрастанию: один поставщик встречается там много раз с разными датами. Показывать
+ *  materials.search.alternatives — последняя цена каждой позиции поставщика (с 21.12.2026;
+ *  раньше — вся история). У поставщика бывает несколько позиций на код. Показывать
  *  список как есть — шум; нужен один ряд на поставщика. */
 function bySupplier(m: any): any[] {
   const best = new Map<string, any>();
