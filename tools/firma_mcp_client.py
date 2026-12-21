@@ -10,6 +10,9 @@
 
 Сам запросы НЕ повторяет: запись могла дойти до сервера. Только stdlib, Python 3.9+.
 FIRMA_MCP_TIMEOUT — предел ожидания ответа, с (60; больше предела моста — 40).
+Мост последователен (один POST за раз, ответы по порядку), поэтому предел отсчитывается от НАЧАЛА
+обработки — с момента, когда запрос стал первым неотвеченным на этом соединении, а не от отправки:
+запрос в очереди за медленным соседом иначе получал ложный таймаут и рвал всё соединение.
 """
 import json
 import os
@@ -26,7 +29,9 @@ UNKNOWN = (" Поиск можно просто повторить. Если э�
 
 lock = threading.RLock()   # link, pending и stdout
 link = None
-pending = {}               # id запроса -> (ssh-процесс, таймер)
+pending = {}               # id запроса -> [ssh-процесс, таймер|None]; порядок вставки = порядок отправки
+TIMEOUT_TEXT = (f"Сервер Фирмы не ответил за {TIMEOUT:g} с, соединение сброшено. "
+                "Следующий вызов подключится заново." + UNKNOWN)
 
 
 def emit(line):
@@ -41,9 +46,32 @@ def fail(msg_id, text):
         entry = pending.pop(msg_id, None)
         if entry is None:
             return
-        entry[1].cancel()
+        if entry[1] is not None:
+            entry[1].cancel()
         emit(json.dumps({"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32603, "message": text}},
                         ensure_ascii=False))
+
+
+def arm_head(proc):
+    """Запустить предел у первого неотвеченного запроса соединения: мост взялся именно за него.
+    Стоящие за ним ждут без таймера — их очередь ещё не дошла."""
+    with lock:
+        for msg_id, entry in pending.items():
+            if entry[0] is proc:
+                if entry[1] is None:
+                    entry[1] = threading.Timer(TIMEOUT, expire, (msg_id, proc))
+                    entry[1].daemon = True
+                    entry[1].start()
+                return
+
+
+def expire(msg_id, proc):
+    """Предел вышел у запроса, который мост обрабатывает. Ответ мог прийти в ту же долю секунды —
+    тогда таймер уже отменён, но поток успел стартовать: соединение не рвём."""
+    with lock:
+        if msg_id not in pending:
+            return
+    drop(proc, TIMEOUT_TEXT)
 
 
 def drop(proc, text):
@@ -71,8 +99,10 @@ def read_answers(proc):
                 entry = pending.pop(msg.get("id"), None)
                 if entry is None:
                     continue    # на этот запрос уже ответили ошибкой
-                entry[1].cancel()
+                if entry[1] is not None:
+                    entry[1].cancel()
             emit(line)
+            arm_head(proc)      # следующий в очереди начал обрабатываться сейчас
     code = proc.wait()
     drop(proc, f"Связь с сервером Фирмы оборвалась (ssh, код {code}). Следующий вызов подключится заново." + UNKNOWN)
 
@@ -103,12 +133,8 @@ def main():
             with lock:
                 proc = connect(key, host)
                 if msg_id is not None:
-                    timer = threading.Timer(TIMEOUT, drop, (proc, (
-                        f"Сервер Фирмы не ответил за {TIMEOUT:g} с, соединение сброшено. "
-                        "Следующий вызов подключится заново." + UNKNOWN)))
-                    timer.daemon = True
-                    pending[msg_id] = (proc, timer)
-                    timer.start()
+                    pending[msg_id] = [proc, None]
+                    arm_head(proc)   # таймер стартует, только если впереди никого нет
             proc.stdin.write(raw.rstrip(b"\r\n") + b"\n")
             proc.stdin.flush()
         except OSError as exc:
