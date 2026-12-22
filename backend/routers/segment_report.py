@@ -15,6 +15,8 @@
 - транзит — отдельный сегмент, в operating (операционные итоги) не входит.
 Своей формулы выручки/долга тут нет: _margin, open_rest_by_order и NOT EXISTS — общие.
 """
+import logging
+import sqlite3
 from datetime import date
 from typing import Literal, Optional
 
@@ -25,6 +27,7 @@ from db import get_production
 from segments import SEGMENTS, SEGMENT_AXES, OPERATING, METHOD, brand_canon, segment_of
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 _UNCOVERED = """NOT EXISTS (SELECT 1 FROM expenses e WHERE e.order_id = c.order_id AND (
         e.creditor_id = c.id
@@ -36,11 +39,32 @@ def _cols(conn, table) -> set:
     return {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
 
 
+def _check_filters(conn, activity: Optional[str], brand: Optional[str]) -> None:
+    """Неизвестный вид или бренд — 400 со списком, а не нулевой отчёт («денег нет»).
+
+    Допустимо то, что отчёт может показать ключом группы: справочник, значения из самих
+    заказов (в т.ч. выпавшие из справочника) и оси сегментов общих расходов."""
+    from routers.activities import codes
+    from routers.orders import _valid_brands
+    if activity:
+        known = codes(conn) | {a for a, _ in SEGMENT_AXES.values()} | {
+            r[0] for r in conn.execute("SELECT DISTINCT activity FROM orders WHERE COALESCE(activity,'') != ''")}
+        if activity not in known:
+            raise HTTPException(400, f"Неизвестный вид activity={activity}; допустимо: {', '.join(sorted(known))}")
+    canon = brand_canon(brand)
+    if canon is not None and canon != "none":
+        known = _valid_brands(conn) | {
+            brand_canon(r[0]) for r in conn.execute("SELECT DISTINCT brand FROM orders WHERE TRIM(COALESCE(brand,'')) != ''")}
+        if canon not in known:
+            raise HTTPException(400, f"Неизвестный бренд brand={brand}; допустимо: {', '.join(sorted(known))}, none")
+
+
 def build(conn, date_from: Optional[str], date_to: Optional[str], view: str = "pnl",
           group_by: str = "segment", activity: Optional[str] = None, brand: Optional[str] = None,
           segment: Optional[str] = None) -> dict:
     from routers.orders import _margin, _transit_facts, _discounts, _extras_totals
 
+    _check_filters(conn, activity, brand)
     period = bool(date_from or date_to)
     lo, hi = date_from or "0000-00-00", date_to or "9999-12-31"
     want_brand = None if brand is None else ("" if brand == "none" else brand_canon(brand))
@@ -198,7 +222,10 @@ def build(conn, date_from: Optional[str], date_to: Optional[str], view: str = "p
                         "transit_fact_cost — выплаты контрагентам транзита за всё время (_transit_facts: расходы + "
                         "zm_links), без даты; для маржи транзита сверяй с ним, а не только с expense."}
     if view == "dds":
-        result["unallocated_bank"] = _unallocated_bank(conn, lo, hi) if period else None
+        # None без периода — штатно; None при bank_unavailable=true — выписка не прочитана
+        bank = _unallocated_bank(conn, lo, hi) if period else None
+        result["unallocated_bank"] = bank
+        result["bank_unavailable"] = period and bank is None
     return result
 
 
@@ -218,23 +245,33 @@ def _merge(gs) -> dict:
 
 
 def _unallocated_bank(conn, lo: str, hi: str) -> Optional[dict]:
-    """Движения р/с периода, не привязанные ни к одному заказу (ДДС мимо сегментов)."""
+    """Движения р/с периода, не привязанные ни к одному заказу (ДДС мимо сегментов).
+
+    Привязка — платёж, расход или оплаченное обязательство заказа: последнее без покрывающего
+    расхода уже стоит в undated_paid_obligations. None — выписка недоступна (в лог)."""
     from db import get_finance
+    linked = {str(r[0]) for r in conn.execute(
+        "SELECT bank_tx_id FROM payments WHERE bank_tx_id IS NOT NULL AND order_id IS NOT NULL "
+        "UNION SELECT finance_tx_id FROM expenses WHERE finance_tx_id IS NOT NULL AND order_id IS NOT NULL "
+        "UNION SELECT finance_tx_id FROM creditors WHERE finance_tx_id IS NOT NULL AND order_id IS NOT NULL "
+        "AND COALESCE(paid,0) > 0")}
+    fin = None
     try:
+        # sqlite открывает файл лениво: недоступность базы видна и на connect, и на запросе
         fin = get_finance()
-    except Exception:
+        txs = fin.execute("SELECT id, direction, amount FROM transactions WHERE date BETWEEN ? AND ?",
+                          (lo, hi)).fetchall()
+    except sqlite3.Error:
+        logger.exception("_unallocated_bank: finance.db недоступна (%s..%s)", lo, hi)
         return None
-    try:
-        linked = {str(r[0]) for r in conn.execute(
-            "SELECT bank_tx_id FROM payments WHERE bank_tx_id IS NOT NULL AND order_id IS NOT NULL "
-            "UNION SELECT finance_tx_id FROM expenses WHERE finance_tx_id IS NOT NULL AND order_id IS NOT NULL")}
-        out = {"in": 0.0, "out": 0.0}
-        for t in fin.execute("SELECT id, direction, amount FROM transactions WHERE date BETWEEN ? AND ?", (lo, hi)):
-            if str(t["id"]) not in linked and t["direction"] in out:
-                out[t["direction"]] += t["amount"] or 0
-        return {k: round(v, 2) for k, v in out.items()}
     finally:
-        fin.close()
+        if fin is not None:
+            fin.close()
+    out = {"in": 0.0, "out": 0.0}
+    for t in txs:
+        if str(t["id"]) not in linked and t["direction"] in out:
+            out[t["direction"]] += t["amount"] or 0
+    return {k: round(v, 2) for k, v in out.items()}
 
 
 @router.get("/segments")

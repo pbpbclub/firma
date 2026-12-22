@@ -153,3 +153,48 @@ def test_by_brand_канон_и_правило(env):
     rows = {r["brand"]: r for r in finance.finance_by_brand(split_design=True)}
     assert "MeRA" not in rows and rows["MèRA"]["orders_count"] == 2
     assert rows["Проектные работы"]["rule"].startswith("activity=design")
+
+
+def _dds(**kw):
+    import db
+    from routers import segment_report
+    c = db.get_production()
+    try:
+        return segment_report.build(c, "2026-11-01", "2026-11-30", view="dds", **kw)
+    finally:
+        c.close()
+
+
+def test_dds_оплаченное_обязательство_не_в_unallocated(env):
+    import db
+    f = db.get_finance()
+    f.execute("CREATE TABLE transactions (id INTEGER PRIMARY KEY, date, amount, direction)")
+    f.executemany("INSERT INTO transactions VALUES (?,?,?,?)",
+                  [(1, "2026-11-07", 5000, "out"), (2, "2026-11-08", 700, "out")])
+    f.commit(); f.close()
+    c = db.get_production()
+    c.execute("INSERT INTO creditors (id, name, total, paid, status, order_id, finance_tx_id) "
+              "VALUES ('c1','Мастер',5000,5000,'closed','o-1',1)")
+    c.commit(); c.close()
+    r = _dds()
+    assert r["operating"]["undated_paid_obligations"] == 5000
+    assert r["unallocated_bank"] == {"in": 0, "out": 700} and r["bank_unavailable"] is False
+
+
+def test_dds_выписка_недоступна_с_признаком(env, caplog):
+    r = _dds()                                           # finance.db без таблицы transactions
+    assert r["unallocated_bank"] is None and r["bank_unavailable"] is True
+    assert "finance.db недоступна" in caplog.text
+
+
+@pytest.mark.parametrize("kw", [{"activity": "produktion"}, {"brand": "Merra"}])
+def test_отчёт_неизвестный_фильтр_400(env, kw):
+    with pytest.raises(HTTPException) as e:
+        _dds(**kw)
+    assert e.value.status_code == 400 and "допустимо" in e.value.detail
+
+
+@pytest.mark.parametrize("kw", [{"activity": "design"}, {"activity": "unclassified"}, {"brand": "mera"},
+                                {"brand": "Транзит"}, {"brand": "none"}])
+def test_отчёт_известный_фильтр_проходит(env, kw):
+    _dds(**kw)
