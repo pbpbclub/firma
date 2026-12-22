@@ -5,7 +5,7 @@ from pydantic import BaseModel
 from audit import audit
 from db import get_production, get_materials
 from money import client_price, cash_from_client, DEFAULT_BANK_PCT
-from routers.materials import cheapest_price
+from routers.materials import cheapest_price, latest_loads
 from routers.masters import _norm_name
 from routers.rates import (find_work_rate, upsert_work_rate, upsert_price_book,
                            effective_rate, batch_qty)
@@ -1102,9 +1102,10 @@ def price_check(set_id: str):
         risen = []
         linked = 0
         try:
+            loads = latest_loads(mconn) if mat_lines else {}
             for ln in mat_lines:
                 linked += 1
-                best = cheapest_price(mconn, ln["material_code"])
+                best = cheapest_price(mconn, ln["material_code"], loads)
                 if not best or not ln["unit_price"] or ln["unit_price"] <= 0:
                     continue
                 cur = best["price"]

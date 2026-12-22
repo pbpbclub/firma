@@ -8,7 +8,7 @@ materials.db (read-only):
 Смета замораживает цену на момент составления (unit_price + price_date), а этот
 роутер даёт актуальную цену и «у кого дешевле», плюс проверку протухшей сметы.
 """
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query
 from typing import Optional
 
 from db import get_materials
@@ -23,27 +23,38 @@ SUPPLIER_ALIASES = {"vrep": "vrep", "врэп": "vrep", "metplus": "metplus", "�
 
 
 def supplier_code(value: Optional[str]) -> Optional[str]:
-    """vrep|metplus|ВРЭП|Металлинвест → код prices.supplier; иное — как есть (в нижнем регистре)."""
-    if not value:
+    """vrep|metplus|ВРЭП|Металлинвест → код prices.supplier; пусто → None (без фильтра);
+    незнакомый — 400: пустая выдача читалась бы как «у поставщика этого нет»."""
+    v = (value or "").strip().lower()
+    if not v:
         return None
-    v = value.strip().lower()
-    return SUPPLIER_ALIASES.get(v, v)
+    if v not in SUPPLIER_ALIASES:
+        allowed = ", ".join(f"{c} ({label})" for c, label in SUPPLIER_LABEL.items())
+        raise HTTPException(status_code=400, detail=f"Неизвестный поставщик «{value}». Допустимо: {allowed}")
+    return SUPPLIER_ALIASES[v]
 
 
-def _supplier_prices(mconn, code: str):
-    """Актуальные цены по карточке: ПОСЛЕДНЯЯ строка прайса каждой связки
-    (поставщик, позиция), дешёвая→дорогая.
+def latest_loads(mconn) -> dict:
+    """Дата последнего прайса каждого поставщика: {supplier: price_date}. Скан таблицы —
+    в цикле по карточкам считать один раз и передавать параметром."""
+    return dict(mconn.execute(
+        "SELECT supplier, MAX(price_date) FROM prices GROUP BY supplier").fetchall())
+
+
+def _supplier_prices(mconn, code: str, loads: Optional[dict] = None):
+    """Актуальные цены по карточке: строки ПОСЛЕДНЕГО прайса каждого поставщика,
+    дешёвая→дорогая. Позиции нет в последнем прайсе (или она там без цены) — предложения
+    нет: старая цена снятой позиции актуальной не считается.
 
     prices — это история (строка на каждую загрузку прайса). До 21.12.2026 здесь
     отдавалась вся история по цене: «лучшей» становилась майская цена Металлинвеста,
     а свежий ВРЭП тонул за 175 строками (поручение Баффета, PROF-40x40x1.5)."""
+    if loads is None:
+        loads = latest_loads(mconn)
     rows = mconn.execute(
         """SELECT p.supplier, p.price, p.unit, p.price_date
            FROM links l JOIN prices p ON p.supplier = l.supplier AND p.name = l.supplier_name
            WHERE l.code = ? AND p.price IS NOT NULL
-             AND p.id = (SELECT p2.id FROM prices p2
-                         WHERE p2.supplier = p.supplier AND p2.name = p.name AND p2.price IS NOT NULL
-                         ORDER BY p2.price_date DESC, p2.id DESC LIMIT 1)
            ORDER BY p.price ASC""",
         (code,),
     ).fetchall()
@@ -55,13 +66,13 @@ def _supplier_prices(mconn, code: str):
             "unit": r["unit"],
             "price_date": r["price_date"],
         }
-        for r in rows
+        for r in rows if r["price_date"] == loads.get(r["supplier"])
     ]
 
 
-def cheapest_price(mconn, code: str):
+def cheapest_price(mconn, code: str, loads: Optional[dict] = None):
     """Самая дешёвая актуальная цена по карточке (или None)."""
-    prices = _supplier_prices(mconn, code)
+    prices = _supplier_prices(mconn, code, loads)
     return prices[0] if prices else None
 
 
@@ -70,7 +81,7 @@ def search_materials(q: Optional[str] = None, limit: int = Query(40, le=200),
                      supplier: Optional[str] = None):
     """Поиск по номенклатуре с подстановкой самой дешёвой актуальной цены (для автоподбора в смете).
     supplier (vrep|metplus|ВРЭП|Металлинвест) — только карточки этого поставщика, цена и
-    дата — его последнее предложение."""
+    дата — его последнее предложение; незнакомый поставщик — 400."""
     sup = supplier_code(supplier)
     mconn = get_materials()
     try:
@@ -81,11 +92,12 @@ def search_materials(q: Optional[str] = None, limit: int = Query(40, le=200),
             rows = [r for r in rows if textsearch.matches(q, r["title"], r["code"])]
         if not sup:
             rows = rows[:limit]
+        loads = latest_loads(mconn)
         out = []
         for r in rows:
             if sup and len(out) >= limit:
                 break
-            prices = _supplier_prices(mconn, r["code"])
+            prices = _supplier_prices(mconn, r["code"], loads)
             if sup:
                 prices = [p for p in prices if p["supplier"] == sup]
                 if not prices:

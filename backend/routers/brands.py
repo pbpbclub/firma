@@ -73,8 +73,10 @@ def update_brand(brand_id: str, body: BrandUpdate):
         if not existing:
             raise HTTPException(status_code=404, detail="Not found")
         fields = body.model_dump(exclude_unset=True)   # присланный null очищает поле
-        if fields.get("name") is not None:
+        if "name" in fields:   # имя обязательно: null и пробелы — 400, как в create_brand
             fields["name"] = brand_canon(fields["name"])
+            if not fields["name"]:
+                raise HTTPException(status_code=400, detail="name required")
         if fields:
             set_clause = ", ".join(f"{k} = ?" for k in fields)
             conn.execute(f"UPDATE brands SET {set_clause} WHERE id = ?", list(fields.values()) + [brand_id])
