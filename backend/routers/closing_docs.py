@@ -481,6 +481,10 @@ def _classify(conn, d: dict, lines: List[dict], file_sha: Optional[str]) -> dict
         if r:
             return hit(dict(r), "external_id", "этот внешний ID уже у документа {}, но содержимое другое")
     r = _same_number(conn, d)
+    if r and r["status"] == "void":
+        # Номер занят, но действующей записи нет: пропустить как «уже в реестре» нельзя
+        return {"verdict": "conflict", "code": "number_void", "existing_id": r["id"],
+                "message": f"номер занят аннулированным документом: {_name(r)}. Если документ действует — верни его в реестре"}
     if r:
         return hit(r, "number", "номер занят: {} с другим содержимым. Если это исправление — укажи revision")
     if file_sha:
@@ -501,6 +505,27 @@ def _similar(conn, d: dict, exclude=None) -> List[str]:
         (d["direction"], d[f"{side}_inn"], d["doc_date"], d["total"], number_key(d["number"]), exclude))]
 
 
+def _base_problems(conn, d: dict) -> tuple:
+    """Исправляемый документ (corrects_id): есть в реестре, действует, стороны те же."""
+    r = conn.execute("SELECT * FROM closing_docs WHERE id = ?", (d["corrects_id"],)).fetchone()
+    if not r:
+        return ["исправляемого документа (corrects_id) нет в реестре"], []
+    errors, warnings = [], []
+    if r["status"] not in ("issued", "registered"):
+        errors.append(f"исправляемый документ {_name(dict(r))} — {'аннулирован' if r['status'] == 'void' else 'черновик'}")
+    if r["direction"] != d["direction"]:
+        errors.append(f"исправляемый документ {_name(dict(r))} — другого направления (out/in)")
+        return errors, warnings
+    for side, title in (("seller", "продавец"), ("buyer", "покупатель")):
+        was, now = r[f"{side}_inn"], d[f"{side}_inn"]
+        if was and now:
+            if was != now:
+                errors.append(f"{title} не тот, что в исправляемом документе {_name(dict(r))}: ИНН {now}, а там {was}")
+        elif textsearch.norm(r[f"{side}_name"]) != textsearch.norm(d[f"{side}_name"]):
+            warnings.append(f"{title} не сверен с исправляемым документом {_name(dict(r))}: нет ИНН, названия разные")
+    return errors, warnings
+
+
 def _preview_import(conn, body: ImportIn) -> dict:
     if body.source == "firma":
         _fail(400, "source_reserved", "источник firma — только для документов, выпущенных здесь; назови, откуда документ")
@@ -514,17 +539,24 @@ def _preview_import(conn, body: ImportIn) -> dict:
             keys = [("n", d["direction"], d["kind"], d["seller_key"], d["number_key"], d["doc_date"][:4], d["revision"])]
             keys += [("e", d["external_id"])] if d["external_id"] else []
             keys += [("f", x.file_sha256)] if x.file_sha256 else []
-            twin = next((seen[k] for k in keys if k in seen), None)
-            if twin is not None and item["verdict"] == "new":
-                item.update(verdict="duplicate", code="batch", message=f"повтор документа {twin + 1} этого же набора")
+            # Как и против реестра: ключ и содержимое те же — повтор, только ключ — конфликт
+            ph = _payload_hash(d, lines)
+            twins = [seen[k] for k in keys if k in seen]
+            if twins and item["verdict"] == "new":
+                other = next((n for n, h in twins if h != ph), None)
+                if other is None:
+                    item.update(verdict="duplicate", code="batch", message=f"повтор документа {twins[0][0] + 1} этого же набора")
+                else:
+                    item.update(verdict="conflict", code="batch", message=f"тот же номер, внешний ID или файл, что у документа "
+                                f"{other + 1} этого же набора, но содержимое другое")
             for k in keys:
-                seen.setdefault(k, i)
+                seen.setdefault(k, (i, ph))
             if item["verdict"] == "new":
                 item["warnings"] += _similar(conn, d)
                 if d["corrects_id"]:
-                    base = conn.execute("SELECT status FROM closing_docs WHERE id = ?", (d["corrects_id"],)).fetchone()
-                    if not base:
-                        item["errors"].append("исправляемого документа (corrects_id) нет в реестре")
+                    errors, warnings = _base_problems(conn, d)
+                    item["errors"] += errors
+                    item["warnings"] += warnings
                 elif d["kind"] == "ukd":
                     item["warnings"].append("УКД без ссылки на исходный документ (corrects_id)")
             links = _resolve_links(conn, x.links, d["total"]) if x.links else []

@@ -97,6 +97,43 @@ def test_import_and_duplicates(api):
     assert api.post("/d/import/preview", json={"source": "firma", "docs": [doc()]}).status_code == 400
 
 
+def test_batch_twin_with_other_content_is_conflict(api):
+    p, _ = imp(api, doc(), doc(total=1, lines=[]), expect=409)
+    assert p["items"][1]["verdict"] == "conflict" and p["items"][1]["code"] == "batch" and not p["can_import"]
+    # с первым совпал полностью, но внешний ID — от второго, другого документа
+    p, _ = imp(api, doc(), doc(number="39/26", external_id="E"), doc(external_id="E"), expect=409)
+    assert [x["verdict"] for x in p["items"]] == ["new", "new", "conflict"]
+
+
+def test_import_over_voided_issued_is_not_duplicate(api, migrated):
+    d = one(api)
+    migrated.execute("UPDATE closing_docs SET status = 'void', issued_at = '2026-10-05' WHERE id = ?", (d["id"],))
+    migrated.commit()
+    p, _ = imp(api, doc(), expect=409)
+    x = p["items"][0]
+    assert (x["verdict"], x["code"], x["existing_id"]) == ("conflict", "number_void", d["id"]) and "аннулирован" in x["message"]
+
+
+def test_ukd_base_is_checked(api):
+    d = one(api)
+    ukd = lambda **k: doc(kind="ukd", number="К1", total=-100, lines=[], corrects_id=d["id"], **k)   # noqa: E731
+    check = lambda x: api.post("/d/import/preview", json={"source": "sbis", "docs": [x]}).json()["items"][0]   # noqa: E731
+    assert check(ukd())["verdict"] == "new"
+    x = check(ukd(buyer={"name": "Другой", "inn": "500100732259"}))
+    assert x["verdict"] == "error" and "покупатель не тот" in x["errors"][0]
+    x = check(ukd(buyer={"name": "Другой"}))
+    assert x["verdict"] == "new" and any("не сверен" in w for w in x["warnings"])
+    api.post(f"/d/{d['id']}/void", json={"expected_version": d["row_version"], "reason": "проба"})
+    x = check(ukd())
+    assert x["verdict"] == "error" and "аннулирован" in x["errors"][0]
+
+
+def test_pdf_line_without_price_has_dash():
+    from closing_pdf import _env
+    t = _env.from_string("{{ a|price }} {{ b|price }}")
+    assert t.render(a=None, b=0) == "— 0,00"
+
+
 def test_links_many_to_many_and_reversible(api):
     d = one(api, links=[{"order": "ORD-901", "amount": 40000}])
     u = f"/d/{d['id']}"

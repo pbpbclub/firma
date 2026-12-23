@@ -19,6 +19,11 @@ def _money(v) -> str:
     return f"{float(v or 0):,.2f}".replace(",", "\u00a0").replace(".", ",")
 
 
+def _price(v) -> str:
+    """Цены в строке может не быть (задана только сумма) — это прочерк, а не «0,00»."""
+    return "—" if v is None else _money(v)
+
+
 def _qty(v) -> str:
     return "—" if v is None else f"{float(v):.6f}".rstrip("0").rstrip(".").replace(".", ",")
 
@@ -27,7 +32,7 @@ def _rudate(s) -> str:
     return f"{s[8:10]}.{s[5:7]}.{s[:4]}" if s else "—"
 
 
-_env.filters.update(money=_money, qty=_qty, rudate=_rudate, okei=lambda u: OKEI.get((u or "").strip(". ").lower(), "—"))
+_env.filters.update(money=_money, price=_price, qty=_qty, rudate=_rudate, okei=lambda u: OKEI.get((u or "").strip(". ").lower(), "—"))
 
 _CSS = """<!DOCTYPE html><meta charset="utf-8"><style>
 *{box-sizing:border-box} body{font-family:'Liberation Sans',Arial,sans-serif;font-size:8.5pt;color:#000;margin:0}
@@ -64,7 +69,7 @@ _UPD = _CSS + """{% if draft %}<div class="wm">ЧЕРНОВИК</div>{% endif %}
 <th>Стоимость с налогом — всего</th><th>Страна, код</th><th>Страна</th><th>Рег. номер ДТ</th></tr>
 <tr>{% for n in ['1','1а','1б','2','2а','3','4','5','6','7','8','9','10','10а','11'] %}<th>{{ n }}</th>{% endfor %}</tr></thead>
 {% for l in lines %}<tr><td class="c">{{ l.n }}</td><td>{{ l.title }}</td><td class="c">—</td><td class="c">{{ l.unit|okei }}</td>
-<td class="c">{{ l.unit or '—' }}</td><td class="r">{{ l.qty|qty }}</td><td class="r">{{ l.price|money }}</td><td class="r">{{ l.amount|money }}</td>
+<td class="c">{{ l.unit or '—' }}</td><td class="r">{{ l.qty|qty }}</td><td class="r">{{ l.price|price }}</td><td class="r">{{ l.amount|money }}</td>
 <td class="c">без акциза</td><td class="c">без НДС</td><td class="c">без НДС</td><td class="r">{{ l.amount|money }}</td>
 <td class="c">—</td><td class="c">—</td><td class="c">—</td></tr>{% endfor %}
 <tr><td colspan="7"><b>Всего к оплате (9)</b></td><td class="r"><b>{{ d.total|money }}</b></td><td class="c" colspan="2">Х</td>
@@ -92,7 +97,7 @@ _ACT = _CSS + """<style>body{font-size:10pt}</style>{% if draft %}<div class="wm
 <p><b>Заказчик:</b> {{ d.buyer_name }}{% if d.buyer_inn %}, ИНН {{ d.buyer_inn }}{% endif %}{% if d.buyer_kpp %}, КПП {{ d.buyer_kpp }}{% endif %}{% if d.buyer_address %}, {{ d.buyer_address }}{% endif %}</p>
 <p><b>Основание:</b> {{ d.basis or '—' }}</p>
 <table class="g"><thead><tr><th>№</th><th style="width:50%">Наименование работ, услуг</th><th>Кол-во</th><th>Ед.</th><th>Цена, ₽</th><th>Сумма, ₽</th></tr></thead>
-{% for l in lines %}<tr><td class="c">{{ l.n }}</td><td>{{ l.title }}</td><td class="r">{{ l.qty|qty }}</td><td class="c">{{ l.unit or '—' }}</td><td class="r">{{ l.price|money }}</td><td class="r">{{ l.amount|money }}</td></tr>{% endfor %}
+{% for l in lines %}<tr><td class="c">{{ l.n }}</td><td>{{ l.title }}</td><td class="r">{{ l.qty|qty }}</td><td class="c">{{ l.unit or '—' }}</td><td class="r">{{ l.price|price }}</td><td class="r">{{ l.amount|money }}</td></tr>{% endfor %}
 <tr><td colspan="5" class="r"><b>Итого, без НДС</b></td><td class="r"><b>{{ d.total|money }}</b></td></tr></table>
 <p>Работы (услуги) выполнены полностью и в срок. Заказчик претензий по объёму, качеству и срокам не имеет.</p>
 <table style="margin-top:40px;page-break-inside:avoid"><tr><td style="width:46%"><b>Исполнитель</b><br><br><br><div class="u"></div>{{ signer }}<br>М.П.</td><td></td>
