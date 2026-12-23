@@ -679,3 +679,29 @@ export const dossiersApi = {
   fileUrl: (fid: string, download = false) =>
     `/api/dossiers/files/${fid}?token=${encodeURIComponent(getToken() || "")}${download ? "&download=1" : ""}`,
 };
+
+// УПД и акты (23.12.2026): реестр бумаг. Денег и заказов эти ручки не меняют.
+export const closingDocsApi = {
+  list: (params: Record<string, any>) => api.get("/closing-docs", { params }).then((r) => r.data),
+  get: (id: string) => api.get(`/closing-docs/${id}`).then((r) => r.data),
+  coverage: (params: Record<string, any> = {}) => api.get("/closing-docs/coverage", { params }).then((r) => r.data),
+  issues: (params: Record<string, any> = {}) => api.get("/closing-docs/issues", { params }).then((r) => r.data),
+  ack: (issue_key: string, signature: string, reason: string) =>
+    api.post("/closing-docs/issues/ack", { issue_key, signature, reason }).then((r) => r.data),
+  unack: (key: string) => api.delete(`/closing-docs/issues/ack/${encodeURIComponent(key)}`).then((r) => r.data),
+  numberHint: (kind: string, year?: number) => api.get("/closing-docs/number-hint", { params: { kind, year } }).then((r) => r.data),
+  parseXml: (file: File) => { const f = new FormData(); f.append("file", file); return api.post("/closing-docs/import/parse", f).then((r) => r.data); },
+  importPreview: (source: string, docs: any[]) => api.post("/closing-docs/import/preview", { source, docs }).then((r) => r.data),
+  importDocs: (source: string, docs: any[], preview_key: string) =>
+    api.post("/closing-docs/import", { source, docs, preview_key }).then((r) => r.data),
+  draft: (body: any) => api.post("/closing-docs/drafts", body).then((r) => r.data),
+  patch: (id: string, body: any) => api.patch(`/closing-docs/${id}`, body).then((r) => r.data),
+  // action: issue-preview | issue | void | restore | revision | links | links/<id>/remove | links/<id>/restore
+  act: (id: string, action: string, body: any) => api.post(`/closing-docs/${id}/${action}`, body).then((r) => r.data),
+  upload: (id: string, expected_version: number, role: string, file: File) => {
+    const f = new FormData(); f.append("file", file); f.append("role", role); f.append("expected_version", String(expected_version));
+    return api.post(`/closing-docs/${id}/files`, f).then((r) => r.data);
+  },
+  fileUrl: (fid: string) => `/api/closing-docs/files/${fid}?token=${encodeURIComponent(getToken() || "")}`,
+  draftPdfUrl: (id: string) => `/api/closing-docs/${id}/draft.pdf?token=${encodeURIComponent(getToken() || "")}`,
+};

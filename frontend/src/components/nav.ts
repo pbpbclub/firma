@@ -1,7 +1,7 @@
 // Разделы приложения — один список для сайдбара (десктоп) и нижней панели (телефон).
 import {
   SquaresFour, FileText, TrendUp, Package, Calculator, CurrencyDollar, BookOpen,
-  Vault, HandCoins, Receipt, Stack, Cpu, Globe,
+  Vault, HandCoins, Receipt, Stack, Cpu, Globe, Files,
 } from "@phosphor-icons/react";
 
 export type NavItem = { to: string; icon: any; label: string; ownerOnly?: boolean };
@@ -18,6 +18,7 @@ export const NAV: NavItem[] = [
   { to: "/expenses", icon: Receipt, label: "Разноска" },
   { to: "/general-expenses", icon: Stack, label: "Запас" },
   { to: "/debtors", icon: CurrencyDollar, label: "Обязательства" },
+  { to: "/closing-docs", icon: Files, label: "УПД и акты" },
   { to: "/wiki", icon: BookOpen, label: "Вики" },
   { to: "/catalog", icon: Package, label: "Каталог" },
   { to: "/taxes", icon: Calculator, label: "Налоги" },

@@ -21,6 +21,7 @@ import Admin from "./pages/Admin";
 import GeneralExpenses from "./pages/GeneralExpenses";
 import ExpensesInbox from "./pages/ExpensesInbox";
 import Wiki from "./pages/Wiki";
+import ClosingDocs from "./pages/ClosingDocs";
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { staleTime: 60_000, retry: 1 } },
@@ -69,6 +70,7 @@ const router = createBrowserRouter([
       { path: "/design", element: <Navigate to="/machine-time" replace /> },
       { path: "/finance", element: <Finance /> },
       { path: "/debtors", element: <Debtors /> },
+      { path: "/closing-docs", element: <ClosingDocs /> },
       { path: "/wiki", element: <Navigate to="/wiki/clients" replace /> },
       { path: "/wiki/:category", element: <Wiki /> },
       { path: "/wiki/:category/:id", element: <Wiki /> },

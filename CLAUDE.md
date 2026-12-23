@@ -803,6 +803,28 @@ true` — UI честно говорит «парного движения не 
 - UI — `components/order/DossiersPanel.tsx` в стадии «01 ПЛАН» после «СМЕТЫ»; без
   комплектов секция не рисуется. Денег в комплекте нет — ведомость без цен.
 
+### 🧾 УПД и акты — реестр закрывающих документов (23.12.2026)
+
+Поручение Юры через Баффета. `routers/closing_docs.py` (`/api/closing-docs`), `closing_xml.py` (УПД формата
+ФНС 5.01/5.03), `closing_pdf.py` (wkhtmltopdf), таблицы `closing_docs|_lines|_links|_files|_acks`, файлы —
+`/opt/firma/data/closing_docs/<год>/<id>/`. UI — `/closing-docs`, панель в карточке заказа.
+- 🔒 **Документ — факт бумаги.** Роутер пишет только в `closing_doc*` и `audit_log`; заказы, цены, оплаты, долги,
+  расходы и выручку не трогает (тест сверяет хеш денежных таблиц). `edo_status` — не оплата.
+- `draft` → `issued` (номер занят, PDF в архиве, заморожен) | `registered` (импорт) | `void` (обратимо; номер
+  выпущенного остаётся занятым). Действующий — без более позднего исправления в цепочке `root_id`: исправление
+  ЗАМЕНЯЕТ сумму в покрытии. УКД — отдельная запись с дельтой, только импортом.
+- Доли — `closing_doc_links` (многие-ко-многим, ₽, сумма ≤ документа), снятие пометкой `removed_at`. FK на orders
+  нет намеренно: удаление заказа снимает связь, документ остаётся.
+- Дубли: (источник, внешний id) → номер (`number_key`: регистр, нули, латиница-двойник) + вид + продавец + год +
+  исправление → sha файла. Импорт и выпуск — только с `preview_key`; каждая правка — с `expected_version`.
+- 🔒 **Своего счётчика номеров нет** — номер называет человек, `number-hint` показывает последние. Выпуск только
+  «без НДС» (УПД статус 2); подписания, отправки и доступа к СБИС нет.
+- Автор — `учётка · агент`: MCP шлёт `X-Firma-Client`. Реквизиты ИП — `backend/requisites.py` (общие со счётом).
+- MCP: find_closing_docs, get_closing_doc, closing_docs_review (issues|coverage|numbers), preview_import/import_closing_docs,
+  create_closing_doc_draft, update_closing_doc, create_closing_doc_revision, preview_issue/issue_closing_doc,
+  link/unlink/void/restore_closing_doc, attach_closing_doc_file, acknowledge_closing_doc_issue. Сквозной тест —
+  `tests/test_closing_docs_mcp.py` (в системном python нет `mcp`: дописать в `sys.path` site-packages `/opt/hermes-runtime`).
+
 ### 🔢 Номер КП — только из реестра фин-агента (25.08.2026)
 
 Правило Юры: единый реестр номеров КП — `/opt/fin-agent/data/kp_registry.json`

@@ -8,9 +8,9 @@ from db import ensure_customer_schema, ensure_payee_rules_schema, ensure_orders_
 from db import ensure_estimate_lines_internal_schema, ensure_creditors_repoint_schema, ensure_snoozes_schema
 from db import ensure_expense_segment_schema, ensure_brand_canon, ensure_order_activity_schema, ensure_machine_usage_schema, ensure_activities_schema, ensure_machine_expense_guard, ensure_self_transfer_rules
 from db import ensure_zm_account_meta_schema, ensure_fx_rates_schema, ensure_abroad_categories_schema, ensure_abroad_infra_seed, ensure_zm_third_party_schema, ensure_zm_unmerge_schema, ensure_zm_merge_keep_schema, ensure_zm_self_transfer_schema
-from db import ensure_dossier_schema
+from db import ensure_dossier_schema, ensure_closing_docs_schema
 from routers import orders, finance, catalog, taxes, users, estimates, funds
-from routers import customers, masters, zenmoney, admin, payee_rules, yos, work_types, brands, business_units, materials, expenses, general_expenses, suppliers, payments, rates, costing, accountable, ledger, media, reports, machine_usage, activities, fx, regions, third_party, dossiers
+from routers import customers, masters, zenmoney, admin, payee_rules, yos, work_types, brands, business_units, materials, expenses, general_expenses, suppliers, payments, rates, costing, accountable, ledger, media, reports, machine_usage, activities, fx, regions, third_party, dossiers, closing_docs
 
 app = FastAPI(title="Firma API", version="1.0")
 
@@ -61,6 +61,10 @@ app.include_router(media.router, prefix="/api/media", tags=["media"])
 # Комплекты: файлы — под file_auth (?token= для превью), остальное — под JWT в роутере
 app.include_router(dossiers.router, prefix="/api/dossiers", tags=["dossiers"])
 app.include_router(dossiers.orders_router, prefix="/api/orders", tags=["dossiers"], **protected)
+
+# УПД и акты: файлы — под ?token= (file_auth), остальное — под JWT в роутере
+app.include_router(closing_docs.files_router, prefix="/api/closing-docs", tags=["closing-docs"])
+app.include_router(closing_docs.router, prefix="/api/closing-docs", tags=["closing-docs"])
 
 app.include_router(yos.router, prefix="/api/yos", tags=["yos"])
 
@@ -153,6 +157,7 @@ def startup():
     ensure_zm_merge_keep_schema()
     ensure_zm_self_transfer_schema()
     ensure_dossier_schema()
+    ensure_closing_docs_schema()
     ensure_brand_canon()
     ensure_expense_segment_schema()
     ensure_paid_obligations_closed()

@@ -31,6 +31,7 @@ import { CompleteOrderButton } from "../components/order/CompleteOrderButton";
 import { MasterLink } from "../components/ui/links";
 import { OrderTimeline } from "../components/order/OrderTimeline";
 import { DossiersPanel } from "../components/order/DossiersPanel";
+import { ClosingDocsPanel } from "../components/order/ClosingDocsPanel";
 
 // A1/A2 (ТЗ 24.08.2026): «чем закрыт расход». cash и пустое — обычная оплата,
 // бейджа не требует; остальное стоит отметить, иначе строка читается как выплата.
@@ -778,6 +779,9 @@ export default function OrderDetail() {
           {/* Чертежи и ведомости конструктора — по изделиям, версиями (ТЗ YOS 06.10.2026).
               Без комплектов секция не рисуется */}
           <DossiersPanel orderId={id!} summary={order?.dossiers_summary} />
+
+          {/* УПД и акты: сколько цены закрыто бумагами (23.12.2026). Денег не меняет */}
+          {order && <ClosingDocsPanel orderId={order.id} />}
 
           {/* Резерв под материалы. У транзита материалов нет: себестоимость — это
               выплата контрагенту, откладывать «под закупку» нечего. */}

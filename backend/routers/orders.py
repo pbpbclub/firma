@@ -1957,6 +1957,9 @@ def delete_order(order_id: str):
         # Обязательства сохраняем (это долги-факты, с привязками к транзакциям),
         # только отвязываем от удаляемого заказа и его смет.
         conn.execute("UPDATE creditors SET order_id = NULL, estimate_item_id = NULL, estimate_line_id = NULL WHERE order_id = ?", (oid,))
+        # УПД и акты — бумага, которая уже существует: документ остаётся, связь снимается
+        conn.execute("UPDATE closing_doc_links SET removed_at = datetime('now'), removed_reason = 'заказ удалён' "
+                     "WHERE order_id = ? AND removed_at IS NULL", (oid,))
         conn.execute("DELETE FROM orders WHERE id = ?", (oid,))
         audit(conn, "order", oid, "delete", f"Удалён заказ «{r['title']}» ({r['number']})",
               before_row=r)
@@ -2299,6 +2302,11 @@ def order_timeline(order_id: str, limit: int = Query(50, le=200)):
                         (SELECT v.id FROM dossier_versions v
                           JOIN dossiers d ON d.id = v.dossier_id
                          WHERE d.order_id = :oid)
+                 UNION ALL
+                 SELECT a.id, a.created_at, a.action, a.entity_type, a.summary, 0
+                   FROM audit_log a
+                  WHERE a.entity_type = 'closing_doc' AND a.entity_id IN
+                        (SELECT doc_id FROM closing_doc_links WHERE order_id = :oid)
                  UNION ALL
                  SELECT a.id, a.created_at, a.action, a.entity_type, a.summary, 1
                    FROM audit_log a

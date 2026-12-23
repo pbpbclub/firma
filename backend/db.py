@@ -2761,3 +2761,117 @@ def ensure_expense_segment_schema():
             conn.commit()
     finally:
         conn.close()
+
+
+# ─── «УПД и акты» (поручение Юры 23.12.2026) ──────────────────────────────────
+CLOSING_ROOT = Path("/opt/firma/data/closing_docs")
+
+
+def ensure_closing_docs_schema():
+    """Реестр закрывающих документов: УПД, акты, корректировочные (УКД).
+
+    Документ — ФАКТ БУМАГИ, не денег: ни одна таблица отсюда не пишет в orders,
+    payments, expenses, creditors и не входит в выручку/долг. Связь с заказом —
+    `closing_doc_links` (многие-ко-многим, доля в рублях), снимается пометкой
+    `removed_at`, не удалением. FK на orders нет намеренно: документ переживает
+    удаление заказа (orders.delete_order помечает связь снятой).
+    `edo_status` — где бумага в ЭДО; к оплате отношения не имеет."""
+    conn = get_production()
+    try:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS closing_docs (
+              id             TEXT PRIMARY KEY,
+              direction      TEXT NOT NULL CHECK (direction IN ('out','in')),
+              kind           TEXT NOT NULL CHECK (kind IN ('upd','act','ukd')),
+              upd_function   TEXT CHECK (upd_function IN ('1','2')),
+              status         TEXT NOT NULL CHECK (status IN ('draft','issued','registered','void')),
+              edo_status     TEXT NOT NULL DEFAULT 'unknown' CHECK (edo_status IN
+                             ('unknown','none','sent','delivered','signed','rejected','annulled')),
+              edo_note       TEXT,
+              source         TEXT NOT NULL,
+              external_id    TEXT,
+              number         TEXT,
+              number_key     TEXT,
+              doc_date       TEXT,
+              revision       INTEGER NOT NULL DEFAULT 0 CHECK (revision >= 0),
+              revision_date  TEXT,
+              root_id        TEXT NOT NULL,
+              corrects_id    TEXT REFERENCES closing_docs(id),
+              seller_name    TEXT, seller_inn TEXT, seller_kpp TEXT, seller_address TEXT,
+              seller_key     TEXT NOT NULL,
+              buyer_name     TEXT, buyer_inn TEXT, buyer_kpp TEXT, buyer_address TEXT,
+              basis          TEXT,
+              total          REAL NOT NULL,
+              vat_total      REAL NOT NULL DEFAULT 0,
+              notes          TEXT,
+              payload_hash   TEXT NOT NULL,
+              row_version    INTEGER NOT NULL DEFAULT 1,
+              issued_at      TEXT,
+              issued_by      TEXT,
+              void_reason    TEXT,
+              created_by     TEXT NOT NULL,
+              created_at     TEXT NOT NULL DEFAULT (datetime('now')),
+              updated_at     TEXT
+            )""")
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS closing_doc_lines (
+              id         TEXT PRIMARY KEY,
+              doc_id     TEXT NOT NULL REFERENCES closing_docs(id),
+              n          INTEGER NOT NULL,
+              title      TEXT NOT NULL,
+              qty        REAL, unit TEXT, price REAL,
+              amount     REAL NOT NULL,
+              vat_rate   TEXT, vat_amount REAL NOT NULL DEFAULT 0,
+              UNIQUE(doc_id, n)
+            )""")
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS closing_doc_links (
+              id             TEXT PRIMARY KEY,
+              doc_id         TEXT NOT NULL REFERENCES closing_docs(id),
+              order_id       TEXT NOT NULL,
+              amount         REAL NOT NULL,
+              note           TEXT,
+              created_by     TEXT NOT NULL,
+              created_at     TEXT NOT NULL DEFAULT (datetime('now')),
+              removed_at     TEXT,
+              removed_by     TEXT,
+              removed_reason TEXT
+            )""")
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS closing_doc_files (
+              id         TEXT PRIMARY KEY,
+              doc_id     TEXT NOT NULL REFERENCES closing_docs(id),
+              role       TEXT NOT NULL CHECK (role IN ('issued','original','signed','other')),
+              filename   TEXT NOT NULL,
+              path       TEXT NOT NULL,
+              bytes      INTEGER,
+              sha256     TEXT NOT NULL,
+              created_by TEXT NOT NULL,
+              created_at TEXT NOT NULL DEFAULT (datetime('now')),
+              UNIQUE(doc_id, sha256)
+            )""")
+        # «Проверено, так и надо»: signature — отпечаток цифр расхождения; цифры
+        # поменялись — отметка не действует и строка возвращается в очередь.
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS closing_doc_acks (
+              issue_key  TEXT PRIMARY KEY,
+              signature  TEXT NOT NULL,
+              reason     TEXT NOT NULL,
+              created_by TEXT NOT NULL,
+              created_at TEXT NOT NULL DEFAULT (datetime('now'))
+            )""")
+        # Последний рубеж от дублей; понятный отказ даёт closing_docs.py::classify.
+        # Год — от даты документа: нумерация начинается заново.
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_closing_docs_number ON closing_docs"
+                     "(direction, kind, seller_key, number_key, substr(doc_date,1,4), revision) "
+                     "WHERE status IN ('issued','registered')")
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_closing_docs_external ON closing_docs"
+                     "(source, external_id) WHERE external_id IS NOT NULL AND status <> 'void'")
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_closing_doc_links_live ON closing_doc_links"
+                     "(doc_id, order_id) WHERE removed_at IS NULL")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_closing_doc_links_order ON closing_doc_links(order_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_closing_docs_root ON closing_docs(root_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_closing_doc_files_sha ON closing_doc_files(sha256)")
+        conn.commit()
+    finally:
+        conn.close()
