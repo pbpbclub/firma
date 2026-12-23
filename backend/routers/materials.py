@@ -34,44 +34,78 @@ def supplier_code(value: Optional[str]) -> Optional[str]:
     return SUPPLIER_ALIASES[v]
 
 
-def latest_loads(mconn) -> dict:
-    """Дата последнего прайса каждого поставщика: {supplier: price_date}. Скан таблицы —
-    в цикле по карточкам считать один раз и передавать параметром."""
-    return dict(mconn.execute(
-        "SELECT supplier, MAX(price_date) FROM prices GROUP BY supplier").fetchall())
+def load_dates(mconn) -> dict:
+    """Даты загрузок прайса каждого поставщика по возрастанию: {supplier: [price_date, …]}.
+    Скан индекса — в цикле по карточкам считать один раз и передавать параметром."""
+    out: dict = {}
+    for supplier, d in mconn.execute(
+            "SELECT DISTINCT supplier, price_date FROM prices ORDER BY supplier, price_date"):
+        out.setdefault(supplier, []).append(d)
+    return out
+
+
+def _ru_date(iso: Optional[str]) -> str:
+    y, _, rest = (iso or "")[:10].partition("-")
+    m, _, d = rest.partition("-")
+    return f"{d}.{m}.{y}" if d else (iso or "неизвестной даты")
+
+
+def _stale_marks(price_date: Optional[str], dates: list) -> dict:
+    """Действует ли цена: price_stale, missing_since (первый прайс поставщика, где позиции
+    уже нет) и готовая пометка price_note. Решение Юры 23.12.2026."""
+    if price_date and dates and price_date == dates[-1]:
+        return {"price_stale": False, "missing_since": None, "price_note": None}
+    since = next((d for d in dates if price_date and d > price_date), None)
+    note = f"нет в прайсе с {_ru_date(since)}" if since else f"последняя цена от {_ru_date(price_date)}"
+    return {"price_stale": True, "missing_since": since, "price_note": note}
+
+
+def price_marks(offer: Optional[dict]) -> dict:
+    """Пометки предложения — для ответов, куда цена едет без остальных полей."""
+    return {k: (offer or {}).get(k) for k in ("price_stale", "missing_since", "price_note")}
 
 
 def _supplier_prices(mconn, code: str, loads: Optional[dict] = None):
-    """Актуальные цены по карточке: строки ПОСЛЕДНЕГО прайса каждого поставщика,
-    дешёвая→дорогая. Позиции нет в последнем прайсе (или она там без цены) — предложения
-    нет: старая цена снятой позиции актуальной не считается.
+    """Предложения по карточке: одна последняя цена на связку поставщик + позиция.
 
-    prices — это история (строка на каждую загрузку прайса). До 21.12.2026 здесь
-    отдавалась вся история по цене: «лучшей» становилась майская цена Металлинвеста,
-    а свежий ВРЭП тонул за 175 строками (поручение Баффета, PROF-40x40x1.5)."""
+    Сначала действующие (позиция есть в последнем прайсе поставщика), дешёвая→дорогая;
+    за ними пропавшие из прайса — с пометкой, свежая→старая. Поэтому [0] — действующая
+    цена, а старая становится основной, только когда действующих нет ни у кого.
+
+    🔒 Решение Юры 23.12.2026: пропавшую позицию НЕ прячем и НЕ выдаём за действующую
+    (price_stale / missing_since / price_note). Всю историю не отдаём: до 21.12.2026
+    «лучшей» становилась майская цена Металлинвеста (PROF-40x40x1.5)."""
     if loads is None:
-        loads = latest_loads(mconn)
+        loads = load_dates(mconn)
     rows = mconn.execute(
         """SELECT p.supplier, p.price, p.unit, p.price_date
            FROM links l JOIN prices p ON p.supplier = l.supplier AND p.name = l.supplier_name
            WHERE l.code = ? AND p.price IS NOT NULL
+             AND p.price_date = (SELECT MAX(x.price_date) FROM prices x
+                                 WHERE x.supplier = p.supplier AND x.name = p.name
+                                   AND x.price IS NOT NULL)
            ORDER BY p.price ASC""",
         (code,),
     ).fetchall()
-    return [
+    offers = [
         {
             "supplier": r["supplier"],
             "supplier_label": SUPPLIER_LABEL.get(r["supplier"], r["supplier"]),
             "price": r["price"],
             "unit": r["unit"],
             "price_date": r["price_date"],
+            **_stale_marks(r["price_date"], loads.get(r["supplier"]) or []),
         }
-        for r in rows if r["price_date"] == loads.get(r["supplier"])
+        for r in rows
     ]
+    # sorted устойчив: при равной дате у пропавших остаётся порядок по цене
+    gone = sorted((o for o in offers if o["price_stale"]), key=lambda o: o["price_date"], reverse=True)
+    return [o for o in offers if not o["price_stale"]] + gone
 
 
 def cheapest_price(mconn, code: str, loads: Optional[dict] = None):
-    """Самая дешёвая актуальная цена по карточке (или None)."""
+    """Самая дешёвая действующая цена; действующих нет — последняя известная
+    с price_stale=True; цен не было никогда — None."""
     prices = _supplier_prices(mconn, code, loads)
     return prices[0] if prices else None
 
@@ -79,7 +113,8 @@ def cheapest_price(mconn, code: str, loads: Optional[dict] = None):
 @router.get("/search")
 def search_materials(q: Optional[str] = None, limit: int = Query(40, le=200),
                      supplier: Optional[str] = None):
-    """Поиск по номенклатуре с подстановкой самой дешёвой актуальной цены (для автоподбора в смете).
+    """Поиск по номенклатуре с подстановкой самой дешёвой действующей цены (для автоподбора в смете).
+    Действующих нет — последняя известная с price_stale/missing_since/price_note.
     supplier (vrep|metplus|ВРЭП|Металлинвест) — только карточки этого поставщика, цена и
     дата — его последнее предложение; незнакомый поставщик — 400."""
     sup = supplier_code(supplier)
@@ -92,7 +127,7 @@ def search_materials(q: Optional[str] = None, limit: int = Query(40, le=200),
             rows = [r for r in rows if textsearch.matches(q, r["title"], r["code"])]
         if not sup:
             rows = rows[:limit]
-        loads = latest_loads(mconn)
+        loads = load_dates(mconn)
         out = []
         for r in rows:
             if sup and len(out) >= limit:
@@ -112,6 +147,8 @@ def search_materials(q: Optional[str] = None, limit: int = Query(40, le=200),
                 "supplier": best["supplier"] if best else None,
                 "supplier_label": best["supplier_label"] if best else None,
                 "price_date": best["price_date"] if best else None,
+                **price_marks(best),
+                "price_stale": bool(best and best["price_stale"]),
                 "alternatives": prices,
                 "no_price": best is None,
             })
@@ -144,8 +181,9 @@ def material_prices(code: str):
         prices = _supplier_prices(mconn, code)
         best = prices[0] if prices else None
         cheaper_by = None
-        if len(prices) >= 2 and prices[-1]["price"] > 0:
-            cheaper_by = round((prices[-1]["price"] - prices[0]["price"]) / prices[-1]["price"] * 100)
+        live = [p for p in prices if not p["price_stale"]]   # «дешевле на N%» — только между действующими
+        if len(live) >= 2 and live[-1]["price"] > 0:
+            cheaper_by = round((live[-1]["price"] - live[0]["price"]) / live[-1]["price"] * 100)
         return {
             "code": code,
             "title": card["title"] if card else code,

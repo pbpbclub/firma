@@ -60,7 +60,8 @@ export function CalcSection({ label, addLabel, onAdd, children, readOnly }: {
   );
 }
 
-/** Самая дешёвая цена по каждому ПОСТАВЩИКУ.
+/** Лучшая цена по каждому ПОСТАВЩИКУ: действующая, а нет её — последняя известная
+ *  с пометкой price_note (решение Юры 23.12.2026: старая цена не выглядит действующей).
  *
  *  materials.search.alternatives — последняя цена каждой позиции поставщика (с 21.12.2026;
  *  раньше — вся история). У поставщика бывает несколько позиций на код. Показывать
@@ -70,9 +71,10 @@ function bySupplier(m: any): any[] {
   for (const a of (m.alternatives || [])) {
     if (a.price == null) continue;
     const cur = best.get(a.supplier);
-    if (!cur || a.price < cur.price) best.set(a.supplier, a);
+    // Порядок сервера: действующие по цене, за ними пропавшие из прайса — первая и лучшая.
+    if (!cur) best.set(a.supplier, a);
   }
-  return [...best.values()].sort((x, y) => x.price - y.price);
+  return [...best.values()];
 }
 
 export function MaterialTitle({ value, materialsFetch, onType, onPick }: {
@@ -108,7 +110,8 @@ export function MaterialTitle({ value, materialsFetch, onType, onPick }: {
             >
               <span style={{ color: "#1A1A1A" }}>{m.name}</span>
               <span style={{ color: "#A89070", marginLeft: 8 }}>{m.unit} · {m.no_price ? "нет цены" : fmtMoney(m.price)}</span>
-              {m.supplier_label && !m.no_price && <span style={{ color: "#4A7C59", marginLeft: 6, fontSize: 10 }}>{m.supplier_label}</span>}
+              {m.supplier_label && !m.no_price && <span style={{ color: m.price_stale ? "#6B6355" : "#4A7C59", marginLeft: 6, fontSize: 10 }}>{m.supplier_label}</span>}
+              {m.price_stale && <span style={{ color: "#8B3A3A", marginLeft: 6, fontSize: 10 }}>{m.price_note}</span>}
               {/* Раньше здесь стояла глухая пометка «(деш.)»: система знала цены всех
                   поставщиков и не показывала ни одной. Данные приходят в том же ответе
                   (materials.search.alternatives) — второго запроса не нужно. */}
@@ -125,13 +128,15 @@ export function MaterialTitle({ value, materialsFetch, onType, onPick }: {
                           // именно её, а не самую дешёвую по умолчанию.
                           onPick({ ...m, price: alt.price, unit: alt.unit || m.unit,
                                    supplier: alt.supplier, supplier_label: alt.supplier_label,
-                                   price_date: alt.price_date });
+                                   price_date: alt.price_date, price_stale: alt.price_stale,
+                                   missing_since: alt.missing_since, price_note: alt.price_note });
                         }}
-                        title={`Взять цену: ${alt.supplier_label} ${fmtMoney(alt.price)}${alt.price_date ? ` от ${alt.price_date}` : ""}`}
+                        title={`Взять цену: ${alt.supplier_label} ${fmtMoney(alt.price)}${alt.price_date ? ` от ${alt.price_date}` : ""}${alt.price_stale ? ` — ${alt.price_note}` : ""}`}
                         style={{ fontSize: 10, padding: "2px 6px", border: "1px solid",
-                          borderColor: active ? "#4A7C59" : "#EDEBE6",
-                          color: active ? "#4A7C59" : "#6B6355", background: "#fff" }}>
+                          borderColor: active && !alt.price_stale ? "#4A7C59" : "#EDEBE6",
+                          color: active && !alt.price_stale ? "#4A7C59" : "#6B6355", background: "#fff" }}>
                         {alt.supplier_label} {fmtMoney(alt.price)}
+                        {alt.price_stale && <span style={{ color: "#8B3A3A" }}> · {alt.price_note}</span>}
                       </span>
                     );
                   })}

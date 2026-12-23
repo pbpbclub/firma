@@ -1358,6 +1358,10 @@ sudo /bin/cp ig-outreach-logger.zip /opt/firma/frontend/dist/ig-outreach-logger.
   цене, и «лучшей» была майская цена Металлинвеста (cost-fill тоже). `GET /materials/search?supplier=
   vrep|metplus|ВРЭП|Металлинвест` — только его позиции, его последнее предложение с датой; MCP —
   `search_reference(reference=materials, supplier=vrep)`.
+  🔒 **Пропала из прайса — цена остаётся с пометкой** (решение Юры 23.12.2026): `price_stale`,
+  `missing_since`, `price_note` («нет в прайсе с …»); действующая цена другого поставщика главнее,
+  старая основная — только когда действующих нет. Сверка сметы — `price-check.off_list`. Новый
+  экран с ценой материала обязан рисовать `price_note`.
 - **Журнал записей**: неизвестный исход (таймаут/5xx) держит бронь, модель снимает её
   `resolve_unconfirmed_write` после проверки в Фирме. Автор записи — заголовок `X-Firma-Client`
   (yos, warren…), без него `warren`.

@@ -5,7 +5,8 @@ from pydantic import BaseModel
 from audit import audit
 from db import get_production, get_materials
 from money import client_price, cash_from_client, DEFAULT_BANK_PCT
-from routers.materials import cheapest_price, latest_loads
+from routers.materials import (SUPPLIER_ALIASES, _supplier_prices, cheapest_price,
+                               load_dates, price_marks)
 from routers.masters import _norm_name
 from routers.rates import (find_work_rate, upsert_work_rate, upsert_price_book,
                            effective_rate, batch_qty)
@@ -17,7 +18,8 @@ router = APIRouter()
 # ─── helpers ────────────────────────────────────────────────────────────────
 
 def _lookup_cheapest(code: str):
-    """Самая дешёвая актуальная цена по карточке номенклатуры (materials.db) или None."""
+    """Самая дешёвая действующая цена по карточке номенклатуры (materials.db); действующих
+    нет — последняя известная с price_stale=True; цен не было — None."""
     if not code:
         return None
     mconn = get_materials()
@@ -1073,7 +1075,10 @@ def price_check(set_id: str):
     """Проверка протухшей сметы: возраст >14 дней или подорожание металла >5%.
 
     Сравнивает замороженную цену привязанных материалов с текущей дешёвой из прайса.
-    Возвращает алерты для баннера «пересчитать перед выставлением счёта»."""
+    Возвращает алерты для баннера «пересчитать перед выставлением счёта».
+
+    off_list — строки, чья цена не из действующего прайса (решение Юры 23.12.2026): позиции
+    нет в прайсах ни у кого либо она пропала у поставщика, чья цена заморожена в строке."""
     STALE_DAYS = 14
     RISE_PCT = 5.0
     conn = get_production()
@@ -1100,12 +1105,31 @@ def price_check(set_id: str):
 
         mconn = get_materials()
         risen = []
+        off_list = []
         linked = 0
         try:
-            loads = latest_loads(mconn) if mat_lines else {}
+            loads = load_dates(mconn) if mat_lines else {}
             for ln in mat_lines:
                 linked += 1
-                best = cheapest_price(mconn, ln["material_code"], loads)
+                offers = _supplier_prices(mconn, ln["material_code"], loads)
+                best = offers[0] if offers else None
+                sup = SUPPLIER_ALIASES.get((ln["price_supplier"] or "").strip().lower())
+                own = [o for o in offers if o["supplier"] == sup]
+                gone = best if best and best["price_stale"] else (
+                    own[0] if own and own[0]["price_stale"] else None)
+                if gone:
+                    live = None if best["price_stale"] else best
+                    off_list.append({
+                        "line_id": ln["id"],
+                        "title": ln["title"],
+                        "frozen_price": ln["unit_price"],
+                        "last_price": gone["price"],
+                        "last_price_date": gone["price_date"],
+                        "supplier": gone["supplier_label"],
+                        **price_marks(gone),
+                        "current_price": live["price"] if live else None,
+                        "current_supplier": live["supplier_label"] if live else None,
+                    })
                 if not best or not ln["unit_price"] or ln["unit_price"] <= 0:
                     continue
                 cur = best["price"]
@@ -1119,6 +1143,7 @@ def price_check(set_id: str):
                         "current_price": cur,
                         "supplier": best.get("supplier_label") or best.get("supplier"),
                         "pct": pct,
+                        **price_marks(best),   # price_stale: current_price — последняя известная, не действующая
                     })
         finally:
             mconn.close()
@@ -1130,6 +1155,7 @@ def price_check(set_id: str):
             "linked_materials": linked,
             "risen": risen,
             "any_risen": len(risen) > 0,
+            "off_list": off_list,
             "stale": bool(stale_age or risen),
         }
     finally:
@@ -1319,12 +1345,14 @@ def add_line(item_id: str, body: LineCreate):
         unit_price = body.unit_price
         price_supplier = body.price_supplier
         price_date = body.price_date
+        marks = {}   # цену поставил сервер → ответ говорит, действующая ли она
         # Привязка к номенклатуре: замораживаем самую дешёвую актуальную цену + дату прайса.
         if body.material_code and (unit_price == 0 or not price_date):
             best = _lookup_cheapest(body.material_code)
             if best:
                 if unit_price == 0:
                     unit_price = best["price"]
+                    marks = price_marks(best)
                 price_supplier = price_supplier or best["supplier"]
                 price_date = price_date or best["price_date"]
         line_total = round(body.qty * unit_price, 2)
@@ -1348,7 +1376,7 @@ def add_line(item_id: str, body: LineCreate):
         _touch_set(conn, item_id)
         _sync_order_if_approved(conn, item_id)
         conn.commit()
-        return dict(conn.execute("SELECT * FROM estimate_lines WHERE id = ?", (line_id,)).fetchone())
+        return {**dict(conn.execute("SELECT * FROM estimate_lines WHERE id = ?", (line_id,)).fetchone()), **marks}
     finally:
         conn.close()
 
@@ -1372,10 +1400,13 @@ def update_line(line_id: str, body: LineUpdate):
             wt = conn.execute("SELECT name FROM work_types WHERE id = ?", (fields["work_type_id"],)).fetchone()
             if wt:
                 fields["title"] = wt["name"]
+        marks = {}   # цену поставил сервер → ответ говорит, действующая ли она
         # Привязка к номенклатуре: если пришёл material_code без явной цены/даты — заморозить дешёвую.
         if fields.get("material_code") and ("unit_price" not in fields or "price_date" not in fields):
             best = _lookup_cheapest(fields["material_code"])
             if best:
+                if "unit_price" not in fields:
+                    marks = price_marks(best)
                 fields.setdefault("unit_price", best["price"])
                 fields.setdefault("price_supplier", best["supplier"])
                 fields.setdefault("price_date", best["price_date"])
@@ -1410,7 +1441,7 @@ def update_line(line_id: str, body: LineUpdate):
         _touch_set(conn, row["item_id"])
         _sync_order_if_approved(conn, row["item_id"])
         conn.commit()
-        return dict(conn.execute("SELECT * FROM estimate_lines WHERE id = ?", (line_id,)).fetchone())
+        return {**dict(conn.execute("SELECT * FROM estimate_lines WHERE id = ?", (line_id,)).fetchone()), **marks}
     finally:
         conn.close()
 

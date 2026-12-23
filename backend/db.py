@@ -2752,6 +2752,8 @@ def ensure_expense_segment_schema():
     conn = get_production()
     try:
         cols = {c[1] for c in conn.execute("PRAGMA table_info(expenses)")}
+        if not cols:   # пустая база: таблицы ещё нет — как в ensure_expenses_schema
+            return
         if "segment" not in cols:
             allowed = ",".join(f"'{s}'" for s in SEGMENTS)
             conn.execute(f"ALTER TABLE expenses ADD COLUMN segment TEXT "

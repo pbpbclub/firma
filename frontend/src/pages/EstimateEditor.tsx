@@ -1043,10 +1043,10 @@ export default function EstimateEditor() {
           })()}
 
           {/* ─ Алерт протухшей сметы (возраст >14 дней или металл подорожал >5%) ─ */}
-          {priceCheck?.stale && (
+          {(priceCheck?.stale || priceCheck?.off_list?.length > 0) && (
             <div style={{ margin: "8px 28px 0", padding: "9px 12px", background: "#FFF4EE", borderLeft: "2px solid #E8592A", display: "flex", flexDirection: "column", gap: 4 }}>
               <div style={{ fontSize: 11, fontWeight: 600, color: "#8B3A3A", display: "flex", alignItems: "center", gap: 6 }}>
-                <span style={{ color: "#E8592A" }}>⚠</span> Пересчитать перед выставлением счёта
+                <span style={{ color: "#E8592A" }}>⚠</span> {priceCheck.stale ? "Пересчитать перед выставлением счёта" : "Есть цены не из действующего прайса"}
               </div>
               {priceCheck.stale_age && (
                 <div style={{ fontSize: 11, color: "#6B6355" }}>
@@ -1055,8 +1055,17 @@ export default function EstimateEditor() {
               )}
               {priceCheck.risen?.map((r: any) => (
                 <div key={r.line_id} style={{ fontSize: 11, color: "#6B6355", fontFamily: MONO, fontVariantNumeric: "tabular-nums" }}>
-                  «{r.title}»: в смете {fmt(r.frozen_price)} → сейчас {fmt(r.current_price)} ({r.supplier})
+                  «{r.title}»: в смете {fmt(r.frozen_price)} → {r.price_stale ? "последняя известная" : "сейчас"} {fmt(r.current_price)} ({r.supplier}{r.price_stale ? `, ${r.price_note}` : ""})
                   <span style={{ color: "#8B3A3A", fontWeight: 600, marginLeft: 6 }}>+{r.pct}%</span>
+                </div>
+              ))}
+              {/* Цена не из последнего прайса (решение Юры 23.12.2026). Подорожавшие без
+                  действующей цены уже показаны строкой выше — второй раз не повторяем. */}
+              {priceCheck.off_list?.filter((o: any) => !priceCheck.risen?.some((r: any) => r.line_id === o.line_id && r.price_stale)).map((o: any) => (
+                <div key={`off-${o.line_id}`} style={{ fontSize: 11, color: "#6B6355", fontFamily: MONO, fontVariantNumeric: "tabular-nums" }}>
+                  «{o.title}»: в смете {fmt(o.frozen_price)}, {o.supplier} {fmt(o.last_price)} —
+                  <span style={{ color: "#8B3A3A", marginLeft: 6 }}>{o.price_note}</span>
+                  {o.current_price != null && <span> · действующая {fmt(o.current_price)} ({o.current_supplier})</span>}
                 </div>
               ))}
             </div>

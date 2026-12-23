@@ -22,6 +22,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from db import get_production, get_materials, get_zenmoney, get_finance
+from routers.materials import price_marks
 from money import client_price
 from routers.estimates import (
     _lookup_cheapest, _recalc_item, _touch_set, _assert_set_editable, _now,
@@ -224,12 +225,14 @@ def _resolve_line(conn, line, item, set_row) -> dict:
                     out.update(status="proposed", source="materials", proposal={
                         "unit_price": best["price"], "material_code": code,
                         "price_supplier": best["supplier"], "price_date": best["price_date"], "via": via,
+                        **price_marks(best),
                     })
                 elif line["material_code"] and abs((best["price"] or 0) - (line["unit_price"] or 0)) > 0.01:
                     # цена заморожена, но прайс уехал — предложение перезаморозки (refresh_materials)
                     out.update(status="refresh", source="materials", proposal={
                         "unit_price": best["price"], "material_code": code,
                         "price_supplier": best["supplier"], "price_date": best["price_date"],
+                        **price_marks(best),
                     })
                 return out
         pb = find_price_book(conn, line["title"])

@@ -446,7 +446,7 @@ def import_bom(body: BomIn):
             item_id = cat["id"]
             conn.execute("DELETE FROM catalog_item_lines WHERE item_id = ?", (item_id,))
 
-        matched, unmatched = 0, []
+        matched, unmatched, stale_prices = 0, [], []
         for i, l in enumerate(body.lines):
             line_title = (l.title or l.work_type or "").strip()
             code, wt_id, master_id = None, None, None
@@ -460,6 +460,10 @@ def import_bom(body: BomIn):
                     line_title = line_title or _material_title(code) or code
                     best = _lookup_cheapest(code)
                     if best and best.get("price"):
+                        if not unit_price and best["price_stale"]:
+                            stale_prices.append({"title": line_title, "price": best["price"],
+                                                 "missing_since": best["missing_since"],
+                                                 "price_note": best["price_note"]})
                         unit_price = unit_price or best["price"]
                         matched += 1
                     else:
@@ -521,6 +525,7 @@ def import_bom(body: BomIn):
             "lines_total": len(body.lines),
             "matched": matched,
             "unmatched": unmatched,
+            "stale_prices": stale_prices,   # взята последняя известная цена, позиции в прайсах уже нет
             "cost_total": round(cost_total, 2),
         }
     finally:

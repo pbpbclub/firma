@@ -189,6 +189,9 @@ export function CostingBlock({ setId, editable, onChanged }: {
   // Список предложений (что и откуда подставится) — для прозрачности перед «Заполнить»
   const proposals = (report.items || []).flatMap((it: any) =>
     (it.lines || []).filter((l: any) => l.status === "proposed").map((l: any) => ({ ...l, item_title: it.title })));
+  // «Уехавшие» строки, для которых действующей цены нет — только последняя известная
+  const staleRefresh = (report.items || []).flatMap((it: any) =>
+    (it.lines || []).filter((l: any) => l.status === "refresh" && l.proposal?.price_stale));
   const expandables = (report.items || []).filter((it: any) => it.catalog_match?.will_expand && !(it.lines || []).length);
 
   return (
@@ -235,6 +238,7 @@ export function CostingBlock({ setId, editable, onChanged }: {
               <span style={{ fontSize: 9, color: "#A89070", border: "1px solid #EDEBE6", padding: "1px 6px" }}>
                 {SOURCE_LABEL[l.source] || l.source}{l.proposal?.price_supplier ? ` · ${l.proposal.price_supplier}` : ""}
               </span>
+              {l.proposal?.price_stale && <span style={{ fontSize: 10, color: "#8B3A3A" }}>{l.proposal.price_note}</span>}
               {/* Точечно: cost-fill принимает only=[line_id] с самого начала, фронт
                   всегда слал {} и заполнял всю смету. expand_items:false обязателен —
                   only фильтрует только заполнение строк, разворот позиций из каталога
@@ -262,6 +266,13 @@ export function CostingBlock({ setId, editable, onChanged }: {
               </Button>
             </div>
           )}
+
+          {staleRefresh.map((l: any) => (
+            <div key={`stale-${l.line_id}`} style={{ fontSize: 11, color: "#6B6355", padding: "3px 0" }}>
+              «{l.title}»: последняя известная {fmtMoney(l.proposal.unit_price)}
+              <span style={{ color: "#8B3A3A", marginLeft: 6 }}>{l.proposal.price_note}</span>
+            </div>
+          ))}
 
           {/* Нужен ввод */}
           {missing.length > 0 && (
