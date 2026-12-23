@@ -1,11 +1,13 @@
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from typing import Optional
+import logging
 import re
 from audit import audit, changed_fields
 from db import get_production, get_analytics, get_analytics_ro
 
 router = APIRouter()
+log = logging.getLogger(__name__)
 
 PAY_SCHEME_LABELS = {
     "percent":  "% от счёта клиенту",
@@ -504,7 +506,9 @@ def update_master(master_id: str, body: MasterUpdate):
 
         # Write wiki fields back to analytics.db
         wiki_fields = {k: data[k] for k in ("pay_scheme", "pay_rate", "pay_note", "prepay_pct", "wiki_notes") if k in data}
+        wiki_saved = None   # None — поля вики не присылали; False — не записались
         if wiki_fields:
+            wiki_saved = False
             try:
                 ac = get_analytics()
                 try:
@@ -548,18 +552,28 @@ def update_master(master_id: str, body: MasterUpdate):
                         )
                         ac.execute(f"UPDATE contractors SET {', '.join(afields)} WHERE id = ?",
                                    aparams + [cur.lastrowid])
+                        changed = changed_fields({}, {mapping[k]: v for k, v in wiki_fields.items()})
+                        if changed:   # прежних значений нет — снимка тоже
+                            audit(conn, "master", master_id, "update",
+                                  f"Подрядчик «{master['name']}», вики: заведена карточка, "
+                                  f"заполнено {', '.join(changed)}")
                     ac.commit()
+                    wiki_saved = True
                     conn.commit()
                 finally:
                     ac.close()
             except Exception:
-                conn.rollback()  # правки вики нет — нет и записи о ней
-                # analytics.db update is best-effort
+                # Чужая база — best-effort, 500 не отдаём, но и не молчим: ответ несёт wiki_saved.
+                conn.rollback()
+                if wiki_saved:   # упал уже коммит журнала: правка в вики есть, записи о ней нет
+                    log.exception("masters: правка вики подрядчика %s сохранена, запись в журнал — нет", master_id)
+                else:
+                    log.exception("masters: правка вики подрядчика %s не сохранена", master_id)
 
         updated = dict(conn.execute("SELECT * FROM masters WHERE id = ?", (master_id,)).fetchone())
         # ВАЖНО: _wiki матчит по production masters.id (mes_master_id), НЕ по mes_id —
         # см. докстринг _wiki. Раньше сюда уходил mes_id и спасал только фолбэк по имени.
         wiki = _wiki(updated["name"], updated["id"])
-        return {**updated, "wiki": wiki}
+        return {**updated, "wiki": wiki, "wiki_saved": wiki_saved}
     finally:
         conn.close()

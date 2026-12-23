@@ -116,6 +116,32 @@ def test_отказ_не_оставляет_записи(api):
     assert log("e-1") == log("m-1") == []
 
 
+def test_первая_установка_условий_без_пары_в_вики_в_журнале(api):
+    import db
+    c = db.get_production()
+    c.execute("INSERT INTO masters (id, name) VALUES ('m-2', 'Новый')")
+    c.commit(); c.close()
+    h = dict(api.svc, **{"X-Firma-On-Behalf": quote(ELENA)})
+    r = api.patch("/masters/m-2", json={"pay_scheme": "percent", "pay_rate": 10}, headers=h)
+    assert r.status_code == 200 and r.json()["wiki_saved"] is True
+    rows = log("m-2")
+    assert [(x["actor"], x["on_behalf"], x["changes"]) for x in rows] == [(MAIL, ELENA, None)]
+    assert "pay_rate" in rows[0]["summary"] and "pay_scheme" in rows[0]["summary"]
+
+
+def test_сбой_журнала_не_выдаёт_потерянную_правку_за_сохранённую(api, monkeypatch, caplog):
+    from routers import masters
+
+    def broken(*a, **k):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(masters, "audit", broken)
+    r = api.patch("/masters/m-1", json={"pay_note": "новое"}, headers=api.svc)
+    assert r.status_code == 200 and r.json()["wiki_saved"] is False
+    assert r.json()["wiki"]["pay_note"] == "старое условие"
+    assert "не сохранена" in caplog.text
+    assert log("m-1") == []
+
+
 def test_чистка_заголовка():
     from audit import clean_on_behalf
     assert clean_on_behalf(quote(" Елена\n\tЮрьевна ")) == ELENA
