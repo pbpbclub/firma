@@ -2325,10 +2325,11 @@ def order_timeline(order_id: str, limit: int = Query(50, le=200)):
                   WHERE a.action = 'move' AND a.entity_type = 'estimate'
                     AND json_extract(a.changes, '$.order_id') = :oid
                )
-               SELECT id, created_at, action, entity_type, summary,
-                      MIN(snap) AS from_snapshot
-                 FROM ev GROUP BY id
-                ORDER BY created_at DESC LIMIT :lim""",
+               SELECT ev.id, ev.created_at, ev.action, ev.entity_type, ev.summary,
+                      MIN(ev.snap) AS from_snapshot, l.actor, l.on_behalf
+                 FROM ev JOIN audit_log l ON l.id = ev.id
+                GROUP BY ev.id
+                ORDER BY ev.created_at DESC LIMIT :lim""",
             {"oid": oid, "lim": limit},
         ).fetchall()
         return {"items": [dict(r) for r in rows], "count": len(rows)}

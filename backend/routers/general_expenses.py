@@ -25,6 +25,7 @@ from pydantic import BaseModel
 from typing import Optional
 from uuid import uuid4
 
+from audit import audit, changed_fields
 from db import get_production
 from routers.orders import EXPENSE_CATEGORIES
 from segments import SEGMENTS
@@ -425,6 +426,11 @@ def update_general(expense_id: str, body: GeneralExpenseUpdate):
              merged.segment, expense_id))
         _sync_cash(conn, expense_id, merged.payment_source, merged.amount,
                    merged.title.strip(), merged.expense_date)
+        after = conn.execute("SELECT * FROM expenses WHERE id = ?", (expense_id,)).fetchone()
+        changed = [k for k in changed_fields(cur, dict(after)) if k != "updated_at"]
+        if changed:
+            audit(conn, "expense", expense_id, "update",
+                  f"Общий расход «{cur['title']}»: правка {', '.join(changed)}", before_row=cur)
         conn.commit()
         out = _row(conn, expense_id)
         # amount — ОСТАТОК запаса, списанное живёт отдельными строками; отдаём обе

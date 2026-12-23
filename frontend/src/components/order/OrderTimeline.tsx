@@ -76,7 +76,14 @@ export function OrderTimeline({ orderId }: { orderId: string }) {
                   letterSpacing: "0.04em", minWidth: 68, flexShrink: 0, textTransform: "uppercase" }}>
                   {ACTION_LABELS[ev.action] || ev.action}
                 </span>
-                <span style={{ fontSize: 11, color: "#1A1A1A", lineHeight: 1.45 }}>{ev.summary}</span>
+                <span style={{ fontSize: 11, color: "#1A1A1A", lineHeight: 1.45 }}>
+                  {ev.summary}
+                  {ev.on_behalf && (
+                    <span style={{ display: "block", fontSize: 10, color: "#A89070" }}>
+                      {ev.actor} · по просьбе: {ev.on_behalf}
+                    </span>
+                  )}
+                </span>
               </div>
             ))
           )}

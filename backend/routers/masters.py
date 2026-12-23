@@ -2,6 +2,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from typing import Optional
 import re
+from audit import audit, changed_fields
 from db import get_production, get_analytics, get_analytics_ro
 
 router = APIRouter()
@@ -475,6 +476,7 @@ def delete_master(master_id: str):
 def update_master(master_id: str, body: MasterUpdate):
     conn = get_production()
     try:
+        conn.execute("BEGIN IMMEDIATE")   # снимок для журнала и правка — одной транзакцией
         row = conn.execute("SELECT * FROM masters WHERE id = ?", (master_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Not found")
@@ -494,7 +496,11 @@ def update_master(master_id: str, body: MasterUpdate):
         if fields:
             params.append(master_id)
             conn.execute(f"UPDATE masters SET {', '.join(fields)} WHERE id = ?", params)
-            conn.commit()
+            changed = changed_fields(master, {f: data[f] for f in prod_fields if f in data})
+            if changed:
+                audit(conn, "master", master_id, "update",
+                      f"Подрядчик «{master['name']}»: правка {', '.join(changed)}", before_row=master)
+        conn.commit()
 
         # Write wiki fields back to analytics.db
         wiki_fields = {k: data[k] for k in ("pay_scheme", "pay_rate", "pay_note", "prepay_pct", "wiki_notes") if k in data}
@@ -525,7 +531,15 @@ def update_master(master_id: str, body: MasterUpdate):
                                 "UPDATE contractors SET mes_master_id = COALESCE(NULLIF(mes_master_id,''), ?) WHERE id = ?",
                                 (master_id, row["id"]))
                     if row:
+                        old = ac.execute("SELECT * FROM contractors WHERE id = ?", (row["id"],)).fetchone()
                         ac.execute(f"UPDATE contractors SET {', '.join(afields)} WHERE id = ?", aparams + [row["id"]])
+                        # Вики живёт в чужой базе, журнал — в production.db: запись в журнал
+                        # встаёт до коммита вики, при её сбое откатывается ниже.
+                        changed = changed_fields(old, {mapping[k]: v for k, v in wiki_fields.items()})
+                        if changed:
+                            audit(conn, "master", master_id, "update",
+                                  f"Подрядчик «{master['name']}», вики: правка {', '.join(changed)}",
+                                  before_row=old)
                     else:
                         # Пары нет — завести, иначе схема оплаты просто потеряется.
                         cur = ac.execute(
@@ -535,10 +549,12 @@ def update_master(master_id: str, body: MasterUpdate):
                         ac.execute(f"UPDATE contractors SET {', '.join(afields)} WHERE id = ?",
                                    aparams + [cur.lastrowid])
                     ac.commit()
+                    conn.commit()
                 finally:
                     ac.close()
             except Exception:
-                pass  # analytics.db update is best-effort
+                conn.rollback()  # правки вики нет — нет и записи о ней
+                # analytics.db update is best-effort
 
         updated = dict(conn.execute("SELECT * FROM masters WHERE id = ?", (master_id,)).fetchone())
         # ВАЖНО: _wiki матчит по production masters.id (mes_master_id), НЕ по mes_id —

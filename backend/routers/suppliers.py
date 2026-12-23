@@ -1,6 +1,7 @@
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from typing import Optional
+from audit import audit, changed_fields
 from db import get_production
 import sqlite3
 import uuid
@@ -77,6 +78,7 @@ def create_supplier(body: SupplierCreate):
 def update_supplier(supplier_id: str, body: SupplierUpdate):
     conn = get_production()
     try:
+        conn.execute("BEGIN IMMEDIATE")   # снимок для журнала и правка — одной транзакцией
         existing = conn.execute("SELECT * FROM suppliers WHERE id = ?", (supplier_id,)).fetchone()
         if not existing:
             raise HTTPException(status_code=404, detail="Not found")
@@ -102,6 +104,10 @@ def update_supplier(supplier_id: str, body: SupplierUpdate):
             set_clause = ", ".join(f"{k} = ?" for k in fields)
             try:
                 conn.execute(f"UPDATE suppliers SET {set_clause} WHERE id = ?", list(fields.values()) + [supplier_id])
+                changed = changed_fields(existing, fields)
+                if changed:
+                    audit(conn, "supplier", supplier_id, "update",
+                          f"Поставщик «{existing['name']}»: правка {', '.join(changed)}", before_row=existing)
                 conn.commit()
             except sqlite3.IntegrityError:
                 # страховка на гонку с UNIQUE(name): отдаём 409, а не 500

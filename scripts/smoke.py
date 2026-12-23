@@ -52,7 +52,7 @@ REQUIRED_COLUMNS = {
     "catalog_item_lines": ["applied_rate", "rate_scheme", "rate_date"],
     "orders": ["reserved_amount", "reserve_released_at", "discount", "discount_note", "brand_id"],
     # волна 2: журнал изменений и история ставок — целые таблицы
-    "audit_log": ["actor", "entity_type", "action", "summary", "changes"],
+    "audit_log": ["actor", "entity_type", "action", "summary", "changes", "on_behalf"],
     "rate_history": ["kind", "target_id", "old_value", "new_value", "changed_by"],
 }
 

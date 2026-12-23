@@ -848,7 +848,8 @@ def _full(conn, doc_id: str) -> dict:
                       "kind": r["kind"], "revision": r["revision"]} for r in conn.execute(
         "SELECT * FROM closing_docs WHERE id <> ? AND (root_id = ? OR corrects_id = ? OR id = ?) ORDER BY revision",
         (doc_id, d["root_id"], doc_id, d["corrects_id"]))]
-    d["history"] = [{"at": r["created_at"], "actor": r["actor"], "action": r["action"], "summary": r["summary"],
+    d["history"] = [{"at": r["created_at"], "actor": r["actor"], "on_behalf": r["on_behalf"],
+                     "action": r["action"], "summary": r["summary"],
                      "before": json.loads(r["changes"]) if r["changes"] else None} for r in conn.execute(
         "SELECT * FROM audit_log WHERE entity_type = 'closing_doc' AND entity_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 100",
         (doc_id,))]

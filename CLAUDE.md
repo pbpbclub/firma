@@ -825,6 +825,15 @@ true` — UI честно говорит «парного движения не 
   link/unlink/void/restore_closing_doc, attach_closing_doc_file, acknowledge_closing_doc_issue. Сквозной тест —
   `tests/test_closing_docs_mcp.py` (в системном python нет `mcp`: дописать в `sys.path` site-packages `/opt/hermes-runtime`).
 
+### 🖊 Журнал: прежнее значение и «по чьей просьбе» (23.12.2026, права бухгалтера, этап 2)
+
+- Правка общего расхода (`PATCH /general-expenses`), клиента, подрядчика (и его вики-полей) и поставщика
+  пишет `audit(..., before_row=...)`; сущности `expense|customer|master|supplier`. Снимок и правка — одна
+  транзакция (`BEGIN IMMEDIATE`), пересохранение без изменений (`audit.changed_fields`) журнал не пополняет.
+- `audit_log.on_behalf` ← заголовок `X-Firma-On-Behalf` (UTF-8 в percent-encoding, до 80 знаков).
+  🔒 Принимается только от сервисного токена (`typ=svc`), прав не даёт; нет заголовка — NULL.
+  Видно в «Журнале изменений» админки, истории заказа и документа. Новая ручка получает его сама через `audit()`.
+
 ### 🔢 Номер КП — только из реестра фин-агента (25.08.2026)
 
 Правило Юры: единый реестр номеров КП — `/opt/fin-agent/data/kp_registry.json`

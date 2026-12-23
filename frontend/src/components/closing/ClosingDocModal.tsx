@@ -205,7 +205,7 @@ export function ClosingDocModal({ id, onClose, onOpen }: { id: string; onClose: 
 
           <Section title="ИСТОРИЯ" right={<ActionChip icon={null} label={history ? "Скрыть" : `Показать (${d.history.length})`} onClick={() => setHistory(!history)} />}>
             {history && d.history.map((h: any, i: number) => <div key={i} style={{ ...row, display: "block", fontSize: 12 }}>
-              <div>{h.summary}</div><div style={{ color: "#A89070", fontSize: 11 }}>{fmtDate(h.at)} · {h.actor}</div></div>)}
+              <div>{h.summary}</div><div style={{ color: "#A89070", fontSize: 11 }}>{fmtDate(h.at)} · {h.actor}{h.on_behalf ? ` · по просьбе: ${h.on_behalf}` : ""}</div></div>)}
           </Section>
         </>}
       </div>

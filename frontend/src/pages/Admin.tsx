@@ -187,6 +187,7 @@ function SystemSection() {
 const AUDIT_ENTITY_LABELS: Record<string, string> = {
   order: "Заказ", estimate: "Смета", estimate_item: "Позиция", estimate_line: "Строка",
   payment: "Платёж", expense: "Расход", creditor: "Обязательство",
+  customer: "Клиент", master: "Подрядчик", supplier: "Поставщик",
 };
 
 function AuditSection() {
@@ -219,7 +220,9 @@ function AuditSection() {
                 {AUDIT_ENTITY_LABELS[r.entity_type] ?? r.entity_type}
               </div>
               <div style={{ fontSize: 12, color: "#1A1A1A", flex: 1 }}>{r.summary}</div>
-              <div style={{ fontSize: 10, color: "#A89070", whiteSpace: "nowrap" }}>{r.actor === "system" ? "агент/система" : r.actor}</div>
+              <div style={{ fontSize: 10, color: "#A89070", whiteSpace: "nowrap" }}>{r.actor === "system" ? "агент/система" : r.actor}
+                {r.on_behalf && <div style={{ color: "#6B6355" }}>по просьбе: {r.on_behalf}</div>}
+              </div>
             </div>
           ))}
         </div>

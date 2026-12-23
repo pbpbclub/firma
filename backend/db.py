@@ -1301,6 +1301,9 @@ def ensure_audit_log_schema():
         """)
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_audit_entity ON audit_log(entity_type, entity_id, created_at)")
+        # По чьей просьбе правка (23.12.2026); NULL — не указано, в т.ч. у всех прежних записей.
+        if "on_behalf" not in {r[1] for r in conn.execute("PRAGMA table_info(audit_log)")}:
+            conn.execute("ALTER TABLE audit_log ADD COLUMN on_behalf TEXT")
         conn.commit()
     finally:
         conn.close()

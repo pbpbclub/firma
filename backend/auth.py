@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Optional
 
 from dotenv import load_dotenv
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from jose import ExpiredSignatureError, JWTError, jwt
 from passlib.context import CryptContext
@@ -143,8 +143,10 @@ def decode_token(raw: str) -> dict:
     return payload
 
 
-def verify_token(credentials: HTTPAuthorizationCredentials = Depends(bearer)):
-    return decode_token(credentials.credentials)["sub"]
+def verify_token(request: Request, credentials: HTTPAuthorizationCredentials = Depends(bearer)):
+    payload = decode_token(credentials.credentials)
+    request.state.service_token = payload.get("typ") == "svc"
+    return payload["sub"]
 
 
 def _load_user(email: str):
@@ -155,7 +157,7 @@ def _load_user(email: str):
         conn.close()
 
 
-async def get_current_user(email: str = Depends(verify_token)):
+async def get_current_user(request: Request, email: str = Depends(verify_token)):
     """Пользователь запроса + актор журнала изменений (audit.py).
 
     Зависимость async НАМЕРЕННО: синхронную FastAPI исполняет в threadpool с
@@ -167,8 +169,11 @@ async def get_current_user(email: str = Depends(verify_token)):
         raise HTTPException(status_code=401, detail="User not found")
     # dependency дёргается на каждом запросе — write-ручкам не нужно таскать
     # пользователя параметром.
-    from audit import current_actor
+    from audit import ON_BEHALF_HEADER, clean_on_behalf, current_actor, current_on_behalf
     current_actor.set(email)
+    # «По просьбе» верим только сервисному входу: человек в вебе и так подписан собой.
+    current_on_behalf.set(clean_on_behalf(request.headers.get(ON_BEHALF_HEADER))
+                          if getattr(request.state, "service_token", False) else None)
     return dict(user)
 
 

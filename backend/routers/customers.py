@@ -2,6 +2,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, EmailStr
 from typing import Optional
 from uuid import uuid4
+from audit import audit, changed_fields
 from db import get_production, get_finance
 import textsearch
 import os
@@ -229,7 +230,8 @@ def delete_customer(customer_id: str):
 def update_customer(customer_id: str, payload: CustomerUpdateRequest):
     conn = get_production()
     try:
-        existing = conn.execute("SELECT id FROM customers WHERE id = ?", (customer_id,)).fetchone()
+        conn.execute("BEGIN IMMEDIATE")   # снимок для журнала и правка — одной транзакцией
+        existing = conn.execute("SELECT * FROM customers WHERE id = ?", (customer_id,)).fetchone()
         if not existing:
             raise HTTPException(status_code=404, detail="Customer not found")
         updates = []
@@ -241,6 +243,10 @@ def update_customer(customer_id: str, payload: CustomerUpdateRequest):
             return {"ok": True}
         params.append(customer_id)
         conn.execute(f"UPDATE customers SET {', '.join(updates)} WHERE id = ?", tuple(params))
+        changed = changed_fields(existing, {f: getattr(payload, f) for f in payload.model_fields_set})
+        if changed:
+            audit(conn, "customer", customer_id, "update",
+                  f"Клиент «{existing['name']}»: правка {', '.join(changed)}", before_row=existing)
         conn.commit()
         return {"ok": True}
     finally:
