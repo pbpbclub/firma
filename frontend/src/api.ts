@@ -545,6 +545,9 @@ export const zenmoneyApi = {
   // сложить лари с рублями нельзя (валютный замок 22.09.2026).
   accountsSummary: (region?: string) =>
     api.get("/zenmoney/accounts-summary", { params: region ? { region } : {} }).then((r) => r.data),
+  // Убрать счёт из списка и итогов / вернуть. Операции по нему остаются в ленте.
+  setAccountHidden: (id: string, hidden: boolean) =>
+    api.patch(`/zenmoney/account-meta/${encodeURIComponent(id)}`, { hidden }).then((r) => r.data),
   balanceAtDate: (date: string) =>
     api.get("/zenmoney/balance-at-date", { params: { date } }).then((r) => r.data),
   transactions: (params?: Record<string, string | number>) =>

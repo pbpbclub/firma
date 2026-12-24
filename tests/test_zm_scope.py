@@ -279,3 +279,45 @@ def test_home_contour_excludes_foreign_accounts(scope_mod, monkeypatch):
     assert all(t["currency"] == "RUB" for t in s.totals(region=None))
     ge = {a.title for a in s.accounts(region="ge")}
     assert ge == {"Сола ₾", "Universal Account"}, "раздел страны видит свои счета"
+
+
+def test_hidden_account_leaves_list_and_totals_but_not_rows(scope_mod, migrated):
+    """Скрытый счёт (24.12.2026) — про экран и итоги; операции и граница прежние."""
+    import db
+    row = {"outcome_account": "Black", "income_account": "MasterCard Mass", "outcome": 100, "income": 100}
+    before = scope_mod.Scope(owner=True)
+    rub = before.totals(region=None)[0]["total"]
+    migrated.execute("UPDATE zm_account_meta SET hidden = 1 WHERE account_id = 'c8efea56'")
+    migrated.commit()
+    db.ensure_zm_account_meta_schema()       # рестарт признак не сбрасывает
+
+    s = scope_mod.Scope(owner=True)
+    assert "Black" not in {a.title for a in s.home_accounts()}
+    assert "Black" in {a.title for a in s.accounts(include_hidden=True)}
+    assert s.totals(region=None)[0]["total"] == round(rub - 6942.62, 2)
+    for who in (True, False):
+        s = scope_mod.Scope(owner=who)
+        assert s.classify(row) == "public" and s.visible(row)
+        assert s.currency_of("Black") == "RUB"
+        assert "Black" in s.public_titles()
+
+
+def test_hide_and_return_via_api(scope_mod, monkeypatch):
+    monkeypatch.delenv("FIRMA_PRIVATE_OWNERS", raising=False)
+    from fastapi import HTTPException
+    from routers import zenmoney as zr
+    me = {"email": "yuranek@pbpb.club", "role": "admin"}
+    clerk = {"email": "nekrasovael@mail.ru", "role": "admin"}
+    hide = lambda aid, v: zr.set_account_meta(aid, zr.AccountMetaUpdate(hidden=v), user=me)
+
+    hide("c8efea56", True)
+    assert [a["title"] for a in zr.get_accounts_summary(user=me)["hidden_accounts"]] == ["Black"]
+    assert zr.get_accounts_summary(user=clerk)["hidden_accounts"] == []
+    assert "Black" not in {a["title"] for a in zr.get_accounts(user=me)}
+    hide("c8efea56", False)
+    assert zr.get_accounts_summary(user=me)["hidden_accounts"] == []
+    assert "Black" in {a["title"] for a in zr.get_accounts(user=me)}
+
+    with pytest.raises(HTTPException) as e:
+        hide("aaaa1111", True)
+    assert e.value.status_code == 400

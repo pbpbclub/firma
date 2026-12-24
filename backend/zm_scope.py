@@ -58,6 +58,7 @@ class Account:
     visibility: str
     role: str | None
     ambiguous: bool          # название делят несколько счетов → ноги неразличимы
+    hidden: bool = False     # убран владельцем из списка и итогов; строки не затронуты
 
     @property
     def configured(self) -> bool:
@@ -69,6 +70,7 @@ class Account:
             "balance": self.balance, "currency": self.currency,
             "region": self.region, "visibility": self.visibility,
             "role": self.role, "ambiguous": self.ambiguous,
+            "hidden": self.hidden,
         }
 
 
@@ -117,7 +119,7 @@ def _load_accounts(meta: dict, aliases: dict) -> list[Account]:
         out.append(Account(
             id=r["id"], title=r["title"], type=r["type"], balance=r["balance"] or 0.0,
             currency=currency, region=m.get("region"), visibility=visibility,
-            role=m.get("role"), ambiguous=ambiguous,
+            role=m.get("role"), ambiguous=ambiguous, hidden=bool(m.get("hidden")),
         ))
     return out
 
@@ -144,15 +146,21 @@ class Scope:
 
     # ── счета ────────────────────────────────────────────────────────────────
     def accounts(self, include_cash: bool = False, include_archived: bool = False,
-                 region: str | None = "any") -> list[Account]:
+                 region: str | None = "any", include_hidden: bool = False) -> list[Account]:
         """Видимые пользователю счета. type='cash' исключается по умолчанию:
         отрицательный «кэш» — артефакт трекинга ZenMoney (правило /accounts).
 
         `region`: "any" — все; None — только домашние (без региона); код страны —
         счета этой страны. Решение Юры 23.09.2026: заграничные карты живут ТОЛЬКО
         в своём разделе, в «Личных» их остатков быть не должно — иначе одни и те же
-        деньги считаются в двух местах и непонятно, где правда."""
+        деньги считаются в двух местах и непонятно, где правда.
+
+        Скрытые счета (`hidden`) не отдаются и не входят в `totals()`. На строки
+        признак не влияет: `account_of`/`classify` видят счёт как раньше, иначе
+        перевод с него превратился бы в пересечение приватной границы."""
         out = [a for a in self._accounts if self.sees(a)]
+        if not include_hidden:
+            out = [a for a in out if not a.hidden]
         if not include_cash:
             out = [a for a in out if a.type != "cash"]
         if region != "any":

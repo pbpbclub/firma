@@ -2,7 +2,7 @@ import { useState, useMemo, useRef, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Loading } from "../components/ui/Loading";
 import { EmptyState } from "../components/ui/EmptyState";
-import { Briefcase, MagnifyingGlass, X, ArrowsClockwise, Tag, PencilSimple, Trash, LinkSimple } from "@phosphor-icons/react";
+import { Briefcase, MagnifyingGlass, X, ArrowsClockwise, Tag, PencilSimple, Trash, LinkSimple, Eye, EyeSlash } from "@phosphor-icons/react";
 import { zenmoneyApi, payeeRulesApi, mastersApi, customersApi, financeApi, inboxApi } from "../api";
 import { getUser, useMe } from "../auth";
 import { ThirdPartyBlock, ThirdPartyModal, ThirdPartyTag, useThirdParty } from "../components/money/ThirdParty";
@@ -614,6 +614,16 @@ export default function ZenMoneyPage() {
     queryFn: () => zenmoneyApi.accountsSummary(),
   });
   const totals: any[] = summary?.totals || [];
+  const hiddenAccounts: any[] = summary?.hidden_accounts || [];
+  const [hiddenOpen, setHiddenOpen] = useState(false);
+  const setHidden = useMutation({
+    mutationFn: (v: { id: string; hidden: boolean }) => zenmoneyApi.setAccountHidden(v.id, v.hidden),
+    onSuccess: () => {
+      for (const key of ["zm-accounts", "zm-accounts-summary", "zm-bal-at"]) {
+        queryClient.invalidateQueries({ queryKey: [key] });
+      }
+    },
+  });
   const currencies: string[] = totals.map((t: any) => t.currency);
   // Валюта могла исчезнуть (счёт скрыли) — не держим экран в пустом контуре.
   useEffect(() => {
@@ -1238,14 +1248,56 @@ export default function ZenMoneyPage() {
                   </div>
                   <div style={{
                     fontSize: 13, fontWeight: 600,
+                    display: "flex", alignItems: "center", gap: 2, whiteSpace: "nowrap", flexShrink: 0,
                     color: acc.balance >= 0 ? "#1A1A1A" : "#8B3A3A",
                     fontFamily: MONO, fontVariantNumeric: "tabular-nums",
                   }}>
                     {acc.balance < 0 ? "−" : ""}{fmtAmount(Math.abs(acc.balance), acc.currency)}
+                    {(me as any)?.is_owner && (
+                      <IconButton icon={EyeSlash} title="Скрыть счёт из списка и итогов" size={22} iconSize={13}
+                        color="#A89070" disabled={setHidden.isPending}
+                        onClick={() => setHidden.mutate({ id: acc.id, hidden: true })} />
+                    )}
                   </div>
                 </div>
               ))}
           </div>
+          {hiddenAccounts.length > 0 && (
+            <div style={{ marginTop: 8 }}>
+              <button type="button" onClick={() => setHiddenOpen(o => !o)} aria-expanded={hiddenOpen}
+                style={{ background: "none", border: "none", padding: 0, cursor: "pointer",
+                         fontFamily: "inherit", fontSize: 11, color: "#A89070" }}>
+                Скрыто: {hiddenAccounts.length} {hiddenOpen ? "▴" : "▾"}
+              </button>
+              {hiddenOpen && (
+                <>
+                  <div style={{ fontSize: 10, color: "#A89070", margin: "4px 0" }}>Не входят в итоги</div>
+                  {hiddenAccounts.map((acc: any) => (
+                    <div key={acc.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center",
+                                               gap: 8, padding: "5px 0", fontSize: 12, color: "#A89070" }}>
+                      <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {acc.title}
+                      </span>
+                      <span style={{ display: "flex", alignItems: "center", gap: 4, whiteSpace: "nowrap", flexShrink: 0,
+                                     fontFamily: MONO, fontVariantNumeric: "tabular-nums" }}>
+                        {acc.balance < 0 ? "−" : ""}{fmtAmount(Math.abs(acc.balance), acc.currency)}
+                        <button type="button" title="Вернуть счёт в список и итоги" disabled={setHidden.isPending}
+                          onClick={() => setHidden.mutate({ id: acc.id, hidden: false })}
+                          style={{ display: "inline-flex", alignItems: "center", gap: 4, background: "none",
+                                   border: "1px solid #EDEBE6", padding: "2px 6px", cursor: "pointer",
+                                   fontFamily: "inherit", fontSize: 11, color: "#6B6355" }}>
+                          <Eye size={12} /> Вернуть
+                        </button>
+                      </span>
+                    </div>
+                  ))}
+                </>
+              )}
+            </div>
+          )}
+          {setHidden.isError && (
+            <div style={{ fontSize: 11, color: "#8B3A3A", marginTop: 6 }}>Не удалось изменить видимость счёта</div>
+          )}
         </div>
 
         {/* Регулярные траты — раздельная статистика (подписки/связь/услуги карт/

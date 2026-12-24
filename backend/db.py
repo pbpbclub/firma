@@ -2344,6 +2344,10 @@ def ensure_zm_account_meta_schema():
             )
         """)
         conn.execute("CREATE INDEX IF NOT EXISTS ix_zm_meta_visibility ON zm_account_meta(visibility)")
+        # «Не показывать счёт» (24.12.2026): только экран и итоги, не приватность.
+        # Сами счета миграция не скрывает — рестарт отменял бы «Вернуть».
+        if "hidden" not in {r["name"] for r in conn.execute("PRAGMA table_info(zm_account_meta)")}:
+            conn.execute("ALTER TABLE zm_account_meta ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0")
 
         # Рублёвые счета РФ, существовавшие до подключения заграничных карт.
         # Mir Cashback Card (Райффайзен) — тоже рубли, но это ИСТОЧНИК вывода:

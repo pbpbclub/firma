@@ -109,6 +109,9 @@ def get_accounts_summary(region: Optional[str] = None, user=Depends(get_current_
             "pending_count": s.pending_count(region=reg) if s.is_owner else 0,
             # Счета с одинаковым названием: остатки считаются, строки — нет.
             "ambiguous_count": s.ambiguous_count() if s.is_owner else 0,
+            # Скрытые владельцем: в итогах их нет, вернуть можно из «Личных».
+            "hidden_accounts": [a.as_dict() for a in s.accounts(include_cash=True, region=reg, include_hidden=True)
+                                if a.hidden] if s.is_owner else [],
             "is_owner": s.is_owner}
 
 
@@ -117,6 +120,7 @@ class AccountMetaUpdate(BaseModel):
     region: Optional[str] = None
     visibility: Optional[str] = None
     note: Optional[str] = None
+    hidden: Optional[bool] = None     # убрать из списка и итогов (только домашний счёт)
 
 
 @router.get("/account-meta")
@@ -125,7 +129,7 @@ def get_account_meta(user=Depends(require_owner)):
     это карта личного контура, а не справочник."""
     s = scope_for(user)
     return {
-        "accounts": [a.as_dict() for a in s.accounts(include_cash=True)],
+        "accounts": [a.as_dict() for a in s.accounts(include_cash=True, include_hidden=True)],
         "currencies": list(CURRENCY_SIGNS.keys()),
         "pending_count": s.pending_count(),
     }
@@ -158,6 +162,11 @@ def set_account_meta(account_id: str, body: AccountMetaUpdate, user=Depends(requ
     conn = get_production()
     try:
         before = conn.execute("SELECT * FROM zm_account_meta WHERE account_id = ?", (account_id,)).fetchone()
+        old = dict(before) if before else {}
+        # Операции раздела страны отбираются по списку её счетов: скрытый счёт
+        # унёс бы с собой и траты.
+        if fields.get("hidden", old.get("hidden")) and fields.get("region", old.get("region")):
+            raise HTTPException(status_code=400, detail="Скрыть можно только домашний счёт, не счёт раздела страны")
         if not before:
             conn.execute("INSERT INTO zm_account_meta (account_id, title) VALUES (?, ?)", (account_id, acc["title"]))
         sets = ", ".join(f"{k} = ?" for k in fields)
