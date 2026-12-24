@@ -133,6 +133,23 @@ def test_refusals(env):
     assert call([{**dup, "allow_duplicate": True}], dry_run=True)["status"] == "preview"
 
 
+def test_two_lines_share_one_obligation_limit(env):
+    """Остаток обязательства (6 000) — один на все строки выплаты, а не на каждую."""
+    def pair(a, b):
+        new = three()[1]
+        return [dict(expense_id=E1, amount=1400), new | {"amount": a, "title": "Грунт"}, new | {"amount": b},
+                three()[2] | {"amount": 9100 - a - b}]
+    refused(env, "creditor_not_payable", pair(4000, 4000))
+    assert write(pair(4000, 2000))["status"] == "allocated"
+
+
+@pytest.mark.parametrize("fix", [{"creditor_id": None}, {"category": "other"}, {"supplier": "Другой"}])
+def test_repeat_with_changed_fields_is_not_already_allocated(env, fix):
+    write(three())
+    refused(env, "already_allocated_differently", three(**fix))
+    assert call(three())["status"] == "already_allocated"
+
+
 @pytest.mark.parametrize("sql,error", [
     ("UPDATE expenses SET zenmoney_tx_id='z' WHERE id='exp-1400'", "expense_busy"),
     ("UPDATE expenses SET settled_by='advance' WHERE id='exp-1400'", "expense_busy"),

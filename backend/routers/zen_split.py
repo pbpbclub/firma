@@ -158,8 +158,10 @@ def _ledger(conn, master_id: str) -> dict:
             "money_out": _r(sum(e["amount"] for e in entries if e["kind"] in ("payment", "advance", "third_party")))}
 
 
-def _plan_line(conn, n: int, line: SplitLine, tx: dict, new_id: str, used: list) -> dict:
-    """Проверить строку и сказать, что с ней будет. Ничего не пишет."""
+def _plan_line(conn, n: int, line: SplitLine, tx: dict, new_id: str, used: list, claimed: dict) -> dict:
+    """Проверить строку и сказать, что с ней будет. В базу не пишет.
+
+    claimed — сколько из каждого обязательства уже забрали предыдущие новые строки этой же выплаты."""
     order = None
     if line.order_id:
         order = conn.execute("SELECT id, number, title FROM orders WHERE id = ? OR number = ?",
@@ -206,10 +208,18 @@ def _plan_line(conn, n: int, line: SplitLine, tx: dict, new_id: str, used: list)
     plan = {"id": new_id, "order": dict(order) if order else None, "master_id": line.master_id,
             "title": line.title.strip(), "amount": _r(line.amount), "cost": _r(line.amount) if order else 0,
             "money": _r(line.amount) if line.master_id else 0}
-    own = conn.execute("SELECT amount FROM expenses WHERE id = ? AND zenmoney_tx_id = ?", (new_id, tx["id"])).fetchone()
+    own = conn.execute("SELECT amount, category, supplier, creditor_id FROM expenses WHERE id = ? AND zenmoney_tx_id = ?", (new_id, tx["id"])).fetchone()
     if own:
         if _r(own["amount"]) != _r(line.amount):
             _refuse(409, "already_allocated_differently", f"Строка {n}: уже заведена и потом исправлена на {_r(own['amount']):g} ₽")
+        # Эти поля в id строки не входят: без сверки исправленный повтор ответил бы «уже разнесено», а правка пропала.
+        differs = [f"{what} {was or 'нет'}, а передано {now or 'нет'}" for what, was, now in (
+            ("категория", own["category"], line.category or "other"),
+            ("обязательство", own["creditor_id"], line.creditor_id),
+            ("поставщик", own["supplier"], line.supplier or own["supplier"])) if (was or None) != (now or None)]
+        if differs:
+            _refuse(409, "already_allocated_differently", f"Строка {n}: уже заведена расходом {new_id}, но отличается: "
+                    + "; ".join(differs) + ". Повтор её не меняет — правь сам расход")
         return {**plan, "action": "done", "cost": 0, "money": 0}
     similar = _similar(conn, line, oid, tx["date"], used)
     if similar and not line.allow_duplicate:
@@ -221,10 +231,12 @@ def _plan_line(conn, n: int, line: SplitLine, tx: dict, new_id: str, used: list)
         if not c:
             _refuse(404, "creditor_not_found", f"Строка {n}: в заказе нет обязательства {line.creditor_id}")
         covered = conn.execute("SELECT COALESCE(SUM(amount), 0) FROM expenses WHERE creditor_id = ?", (c["id"],)).fetchone()[0]
-        left = _r((c["total"] or 0) - max(c["paid"] or 0, covered))
+        left = _r((c["total"] or 0) - max(c["paid"] or 0, covered) - claimed.get(c["id"], 0))
         if c["status"] not in ("open", "partial") or line.amount - left > 0.01:
             _refuse(409, "creditor_not_payable", f"Строка {n}: обязательство «{c['description'] or c['name']}» — статус "
-                                                 f"{c['status']}, не покрыто {left:g} ₽")
+                                                 f"{c['status']}, не покрыто {left:g} ₽"
+                                                 + (" (с учётом других строк этой выплаты)" if claimed.get(c["id"]) else ""))
+        claimed[c["id"]] = _r(claimed.get(c["id"], 0) + line.amount)
     elif oid and line.master_id:
         # Не отказ: оплатить можно и мимо обязательства, но об открытом надо сказать.
         plan["open_obligations"] = [dict(r) for r in conn.execute(
@@ -297,7 +309,8 @@ def split_zen(body: SplitZenIn, user=Depends(require_owner)):
         extra = sorted(linked - {*used, *new_ids})
         if extra:
             _refuse(409, "already_allocated_differently", f"Выплата уже разнесена иначе — расходы {', '.join(extra)}")
-        plans = [_plan_line(conn, n, l, tx, new_ids[n - 1], used) for n, l in enumerate(body.lines, 1)]
+        claimed = {}
+        plans = [_plan_line(conn, n, l, tx, new_ids[n - 1], used, claimed) for n, l in enumerate(body.lines, 1)]
 
         def answer(status, **more):
             return {"status": status, "transaction": {"id": tx["id"], "date": tx["date"], "amount": amount, "payee": tx["payee"]},
