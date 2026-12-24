@@ -31,8 +31,8 @@ function Swatch({ color }: { color: string }) {
   return <span style={{ display: "inline-block", width: 8, height: 8, background: color, marginRight: 6, flexShrink: 0 }} />;
 }
 
-export function LowerPanel({ todo, byBrand, debtors, ledger, creditors, overhead, orders, isMobile }: {
-  todo: Todo[]; byBrand: any[]; debtors: any; ledger: any; creditors: any; overhead: any; orders: any[]; isMobile: boolean;
+export function LowerPanel({ todo, byBrand, debtors, split, creditors, overhead, orders, isMobile }: {
+  todo: Todo[]; byBrand: any[]; debtors: any; split: any; creditors: any; overhead: any; orders: any[]; isMobile: boolean;
 }) {
   const navigate = useNavigate();
   const pad = isMobile ? "16px 16px" : "22px 28px";
@@ -52,9 +52,9 @@ export function LowerPanel({ todo, byBrand, debtors, ledger, creditors, overhead
 
   const debtItems: any[] = debtors?.items ?? [];
   const debtMax = Math.max(1, ...debtItems.map(d => d.debt || 0));
-  const owe: any[] = (ledger?.items ?? []).filter((m: any) => m.balance > 0);
-  const oweMax = Math.max(1, ...owe.map(m => m.balance));
-  const weOwe = ledger?.we_owe ?? 0;
+  const owe: any[] = split?.we_owe?.items ?? [];
+  const oweMax = Math.max(1, ...owe.map(m => m.debt));
+  const weOwe = split?.we_owe?.total ?? 0;
 
   const ovTotal = overhead?.month?.total ?? 0;
   const ovOrders: any[] = (overhead?.orders ?? []).filter((r: any) => r.amount > 0);
@@ -185,25 +185,25 @@ export function LowerPanel({ todo, byBrand, debtors, ledger, creditors, overhead
           )}
         </div>
         <div style={{ ...right, boxShadow: `inset 3px 0 0 ${POLARITY.out.rail}` }}>
-          {/* Сальдо лицевых счетов — одно число на человека (ТЗ 03.09.2026). Остаток плана
-              смет — золотым: это НЕ долг (ещё не заказано), путать их дорого. */}
+          {/* Принятое и не оплаченное, одно число на человека: сальдо лицевого счёта БЕЗ
+              плана открытых строк (money-split, 24.12.2026). Остаток плана — золотым: НЕ долг. */}
           <Head title="МЫ ДОЛЖНЫ" onClick={() => navigate("/debtors")}
                 right={<span style={{ fontSize: 16, fontWeight: 700, color: debtColor(weOwe, "out"), ...NUM }}>{fmt(weOwe)}</span>} />
           {owe.length === 0 && <div style={{ fontSize: 12, color: "#6B6355" }}>Подрядчикам и поставщикам ничего не должны.</div>}
           {owe.slice(0, 5).map((m, i, arr) => (
-            <div key={m.master_id} style={{ padding: "8px 0", borderBottom: i < arr.length - 1 ? "1px solid #F2EFE9" : "none" }}>
+            <div key={m.master_id ?? i} style={{ padding: "8px 0", borderBottom: i < arr.length - 1 ? "1px solid #F2EFE9" : "none" }}>
               <div style={{ display: "flex", justifyContent: "space-between", gap: 10, marginBottom: 6 }}>
                 <span style={{ fontSize: 13, fontWeight: 500, color: "#1A1A1A", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{m.name}</span>
-                <span style={{ fontSize: 13, fontWeight: 700, color: debtColor(m.balance, "out"), ...NUM }}>{fmt(m.balance)}</span>
+                <span style={{ fontSize: 13, fontWeight: 700, color: debtColor(m.debt, "out"), ...NUM }}>{fmt(m.debt)}</span>
               </div>
-              <SegBar height={3} total={oweMax} segments={[{ value: m.balance, color: POLARITY.out.color }]} />
+              <SegBar height={3} total={oweMax} segments={[{ value: m.debt, color: POLARITY.out.color }]} />
             </div>
           ))}
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginTop: 16 }}>
             <div onClick={() => navigate("/debtors")} style={{ cursor: "pointer", borderTop: "2px solid #B8860B", paddingTop: 8 }}>
-              <div style={{ fontSize: 10, color: "#A89070", letterSpacing: "0.04em" }}>ОСТАЛОСЬ ПОТРАТИТЬ · НЕ ДОЛГ</div>
-              <div style={{ fontSize: 15, fontWeight: 700, color: "#B8860B", marginTop: 4, ...NUM }}>{fmt(creditors?.plan_rest_total ?? 0)}</div>
-              <div style={{ fontSize: 10, color: "#A89070", marginTop: 2 }}>{creditors?.plan_rest_count ?? 0} строк смет в работе</div>
+              <div style={{ fontSize: 10, color: "#A89070", letterSpacing: "0.04em" }}>ЕЩЁ ПРЕДСТОИТ · НЕ ДОЛГ</div>
+              <div style={{ fontSize: 15, fontWeight: 700, color: "#B8860B", marginTop: 4, ...NUM }}>{fmt(split?.to_spend?.total ?? 0)}</div>
+              <div style={{ fontSize: 10, color: "#A89070", marginTop: 2 }}>{split?.to_spend?.count ?? 0} строк плана в работе</div>
             </div>
             <div onClick={() => navigate("/debtors")} style={{ cursor: "pointer", borderTop: "2px solid #4A7C59", paddingTop: 8 }}>
               <div style={{ fontSize: 10, color: "#A89070", letterSpacing: "0.04em" }}>МОЖНО ЗАКРЫТЬ</div>

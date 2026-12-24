@@ -2,11 +2,12 @@ import { fmtMoney as fmt } from "../components/ui/format";
 import { QueryError } from "../components/ui/QueryError";
 import { SkeletonRows } from "../components/ui/Loading";
 import { useQuery } from "@tanstack/react-query";
-import { financeApi, taxApi, ordersApi, reportsApi, estimatesApi, ledgerApi } from "../api";
+import { financeApi, taxApi, ordersApi, reportsApi, estimatesApi } from "../api";
 import { CardButton } from "../components/CardButton";
 import { useIsMobile } from "../components/ui/responsive";
 import { WeekPanel } from "../components/dashboard/WeekPanel";
 import { HeroPanel } from "../components/dashboard/HeroPanel";
+import { MoneySplit } from "../components/dashboard/MoneySplit";
 import { LowerPanel } from "../components/dashboard/LowerPanel";
 
 
@@ -34,14 +35,14 @@ export default function Dashboard() {
   const pfSummary = useQuery({ queryKey: ["orders-plan-fact-summary", "active"],
                                queryFn: () => ordersApi.planFactSummary("active") });
   const creditors = useQuery({ queryKey: ["creditors"], queryFn: () => financeApi.creditors(), ...LIVE });
-  // «Мы должны» — сальдо лицевых счетов, одно число на человека (ТЗ 03.09.2026).
-  const ledger = useQuery({ queryKey: ["ledger-balances"], queryFn: () => ledgerApi.balances() });
+  // Потратили / предстоит / должны — одним ответом: части не пересекаются (24.12.2026).
+  const split = useQuery({ queryKey: ["money-split"], queryFn: financeApi.moneySplit, ...LIVE });
   // A8: накладные месяца (аренда, расходники) и как они ложатся на заказы в работе
   const overhead = useQuery({ queryKey: ["overhead-summary"], queryFn: ordersApi.overheadSummary });
 
   // Любой упавший денежный запрос → баннер: раньше блоки просто исчезали
   // по одному и дашборд выглядел как «всё по нулям».
-  const failed = [freeCash, balance, taxes, debtors, dds, orders].find(q => q.isError);
+  const failed = [freeCash, balance, taxes, debtors, dds, orders, split].find(q => q.isError);
 
   const activeOrders: any[] = orders.data ?? [];
 
@@ -101,8 +102,12 @@ export default function Dashboard() {
 
       {/* Шапка: свободные деньги, деньги по месяцам, пульс, плитки-двери */}
       {!coreLoading && (
-        <HeroPanel freeCash={freeCash.data} balance={balance.data} taxes={taxes.data} creditors={creditors.data}
+        <HeroPanel freeCash={freeCash.data} balance={balance.data} taxes={taxes.data} split={split.data}
                    debtors={debtors.data} dds={dds.data} orders={activeOrders} isMobile={isMobile} />
+      )}
+
+      {!coreLoading && (split.data || split.isError) && (
+        <MoneySplit data={split.data} error={split.error} isMobile={isMobile} />
       )}
 
       {/* Неделя — блоки недельного отчёта фин-агента: спидометры маржи, план/факт,
@@ -111,7 +116,7 @@ export default function Dashboard() {
 
       {/* Что делать, производство, бренды, долги, накладные — в стиле шапки */}
       {!coreLoading && (
-        <LowerPanel todo={todo} byBrand={byBrand.data ?? []} debtors={debtors.data} ledger={ledger.data}
+        <LowerPanel todo={todo} byBrand={byBrand.data ?? []} debtors={debtors.data} split={split.data}
                     creditors={creditors.data} overhead={overhead.data} orders={activeOrders} isMobile={isMobile} />
       )}
     </div>

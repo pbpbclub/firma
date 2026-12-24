@@ -1437,6 +1437,29 @@ def get_creditors(status: Optional[str] = None, include_unstarted: bool = False)
         conn.close()
 
 
+@router.get("/money-split")
+def money_split(order: Optional[str] = Query(None, description="id или номер заказа — расшифровка одного заказа"),
+                detail: bool = Query(False, description="добавить обороты лицевых счетов к «Мы должны»")):
+    """«Уже потратили» / «Ещё предстоит потратить» / «Мы должны» — без пересечений (24.12.2026).
+    Только чтение; правила — в поле rules, расчёт — money_split.build."""
+    from money_split import build
+    conn = get_production()
+    try:
+        oid = None
+        if order:
+            row = conn.execute("SELECT id, status, archived FROM orders WHERE id = ? OR number = ?", (order, order)).fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Заказ не найден")
+            if row["status"] != "in_production" or row["archived"]:
+                raise HTTPException(status_code=409, detail={
+                    "error": "order_not_active",
+                    "message": "Сводка считает заказы в производстве; по остальным смотри карточку и лицевые счета"})
+            oid = row["id"]
+        return build(conn, oid, detail)
+    finally:
+        conn.close()
+
+
 class CloseCompletedIn(BaseModel):
     order_ids: Optional[list] = None    # None = все завершённые заказы с долгом
     only_ids: Optional[list] = None     # конкретные обязательства (чекбоксы в окне)

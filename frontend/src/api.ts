@@ -159,6 +159,8 @@ export const financeApi = {
     api.get("/finance/transactions", { params }).then((r) => r.data),
   summary: () => api.get("/finance/summary").then((r) => r.data),
   debtors: () => api.get("/finance/debtors").then((r) => r.data),
+  // «Уже потратили / Ещё предстоит / Мы должны» без пересечений (24.12.2026)
+  moneySplit: () => api.get("/finance/money-split").then((r) => r.data),
   // include_unstarted — план незапущенных заказов (черновик/смета/проект/ждёт оплаты);
   // по умолчанию бэк его не отдаёт (ТЗ 03.09.2026, п.4).
   creditors: (status?: string, opts?: { include_unstarted?: boolean }) =>
