@@ -366,6 +366,106 @@ def link_zen_expense(body: LinkZenExpense, user=Depends(require_owner)):
         conn.close()
 
 
+class LinkBankExpenses(BaseModel):
+    order_id: str
+    tx_id: str
+    expense_ids: List[str]
+    expected_amount: float
+
+
+@router.post("/link-bank-expenses")
+def link_bank_expenses(body: LinkBankExpenses, user=Depends(get_current_user)):
+    """Связать списание банка с 1..N УЖЕ заведёнными расходами заказа (поручение Баффета 24.12.2026).
+
+    Новых расходов не создаёт, суммы и обязательства не трогает — ставит только tx-ссылку.
+    Всё или ничего; повтор с тем же набором — `already_linked` без записи и без следа в журнале.
+    group_id намеренно НЕ ставится: откат группы (DELETE /groups/{id}) УДАЛЯЕТ расходы, а эти
+    строки существовали до привязки."""
+    from routers.orders import _plan_fact
+
+    ids = list(dict.fromkeys(body.expense_ids))
+    if not ids or len(ids) != len(body.expense_ids):
+        raise HTTPException(400, "expense_ids: нужен непустой список без повторов")
+    tx_id = str(body.tx_id)
+    marks = ",".join("?" * len(ids))
+    fin = get_finance()
+    try:
+        tx = fin.execute("SELECT * FROM transactions WHERE CAST(id AS TEXT) = ?", (tx_id,)).fetchone()
+    finally:
+        fin.close()
+    if not tx:
+        raise HTTPException(404, "Банковская операция не найдена")
+    if tx["direction"] != "out":
+        raise HTTPException(400, "Это поступление, а не списание — к расходам не привязывается")
+    tx_amount = round(tx["amount"] or 0, 2)
+    if tx_amount != round(body.expected_amount, 2):
+        raise HTTPException(409, f"Сумма операции {tx_amount:g} ₽, а ожидалось {body.expected_amount:g} ₽")
+
+    conn = get_production()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        order = conn.execute("SELECT id FROM orders WHERE id = ? OR number = ?",
+                             (body.order_id, body.order_id)).fetchone()
+        if not order:
+            raise HTTPException(404, "Заказ не найден")
+        oid = order["id"]
+
+        def load():
+            by_id = {r["id"]: r for r in conn.execute(
+                f"SELECT * FROM expenses WHERE order_id = ? AND id IN ({marks})", [oid, *ids])}
+            return [by_id[i] for i in ids if i in by_id]
+
+        def answer(status, rows, fact):
+            return {"status": status, "transaction_id": tx_id, "order_id": oid, "amount": tx_amount,
+                    "cost_fact": fact, "items": [dict(r) for r in rows]}
+
+        rows = load()
+        if len(rows) != len(ids):
+            missing = sorted(set(ids) - {r["id"] for r in rows})
+            raise HTTPException(404, f"Нет таких расходов в заказе: {', '.join(missing)}")
+        fact = _plan_fact(conn, oid, 0, 0)["cost_fact"]
+        linked = {r["id"] for r in conn.execute("SELECT id FROM expenses WHERE finance_tx_id = ?", (tx_id,))}
+        if linked == set(ids):
+            return answer("already_linked", rows, fact)
+        if linked:
+            raise HTTPException(409, f"Операция уже привязана к другому набору расходов: {', '.join(sorted(linked))}")
+        for r in rows:
+            why = ("уже связан с другой операцией" if r["finance_tx_id"] or r["zenmoney_tx_id"]
+                   else "входит в групповую разноску" if r["group_id"]
+                   else "оплачен из кассы или подотчёта" if r["payment_source"]
+                   else f"закрыт не деньгами (settled_by={r['settled_by']})" if r["settled_by"] not in (None, "cash")
+                   else None)
+            if why:
+                raise HTTPException(409, f"Расход «{r['title']}» ({r['id']}) {why}")
+        total = round(sum(r["amount"] or 0 for r in rows), 2)
+        if total != tx_amount:
+            raise HTTPException(409, f"Сумма расходов {total:g} ₽ не равна операции {tx_amount:g} ₽")
+        # Те же правила, что у «Разноски»: занятые, скрытые, налоги, комиссии, переводы себе — мимо.
+        queue = inbox(source="bank", date_from=None, date_to=None, search=None, amount_min=None, amount_max=None,
+                      show_dismissed=False, transaction_id=tx_id, limit=1, user=user)
+        if queue["degraded"]:
+            raise HTTPException(503, "Фирма не смогла проверить существующие привязки — повтори через минуту")
+        if not queue["items"]:
+            raise HTTPException(409, "Операции нет в очереди разноски: она уже учтена в другом месте "
+                                     "(обязательство, лицевой счёт, подотчёт), скрыта или это налог/комиссия/перевод себе")
+        for r in rows:
+            conn.execute("UPDATE expenses SET finance_tx_id = ?, matched_by = 'bank-reconcile' WHERE id = ?",
+                         (tx_id, r["id"]))
+            audit(conn, "expense", r["id"], "link",
+                  f"Расход «{r['title']}» связан со списанием банка от {tx['date']}", before_row=r)
+        # 🔒 Ссылка не имеет права двигать себестоимость. У транзита _transit_facts берёт одну строку
+        # на пару (tx, заказ), и вторая выпала бы из факта — тогда откат (транзакцию закроет close()).
+        after = _plan_fact(conn, oid, 0, 0)["cost_fact"]
+        if round(after - fact, 2):
+            raise HTTPException(409, f"cost_would_change: себестоимость заказа изменилась бы с {fact:g} на {after:g} ₽ "
+                                     "(транзитный заказ считает одну строку на операцию) — не привязано")
+        result = answer("linked", load(), after)
+        conn.commit()
+        return result
+    finally:
+        conn.close()
+
+
 class Allocation(BaseModel):
     # order_id пуст → строка уходит «без заказа» с назначением purpose
     # (запас / собственный образец / общехозяйственное, ТЗ stock_and_samples 01.08.2026).
@@ -638,7 +738,7 @@ def expenses_map():
     try:
         rows = conn.execute(
             """SELECT e.id AS expense_id, e.amount, e.expense_date, e.category, e.title,
-                      e.group_id, e.finance_tx_id, e.zenmoney_tx_id, e.purpose,
+                      e.group_id, e.finance_tx_id, e.zenmoney_tx_id, e.purpose, e.matched_by,
                       o.id AS order_id, o.number, o.title AS order_title
                FROM expenses e LEFT JOIN orders o ON o.id = e.order_id
                WHERE e.finance_tx_id IS NOT NULL OR e.zenmoney_tx_id IS NOT NULL"""

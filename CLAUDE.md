@@ -1393,6 +1393,11 @@ sudo /bin/cp ig-outreach-logger.zip /opt/firma/frontend/dist/ig-outreach-logger.
   `missing_since`, `price_note` («нет в прайсе с …»); действующая цена другого поставщика главнее,
   старая основная — только когда действующих нет. Сверка сметы — `price-check.off_list`. Новый
   экран с ценой материала обязан рисовать `price_note`.
+- **Списание банка → существующие расходы — `link_bank_transaction_to_expenses`** (24.12.2026, поручение Баффета) →
+  `POST /expenses/link-bank-expenses {order_id, tx_id, expense_ids, expected_amount}`: ставит только `finance_tx_id`
+  + `matched_by='bank-reconcile'`, всё или ничего; повтор — `already_linked`. 🔒 `group_id` не ставить: откат группы
+  удаляет расходы. 🔒 Факт сверяется до/после, сдвиг — 409 `cost_would_change` (у транзита `_transit_facts` берёт
+  одну строку на пару tx+заказ).
 - **Журнал записей**: неизвестный исход (таймаут/5xx) держит бронь, модель снимает её
   `resolve_unconfirmed_write` после проверки в Фирме. Автор записи — заголовок `X-Firma-Client`
   (yos, warren…), без него `warren`.
