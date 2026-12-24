@@ -45,7 +45,7 @@ def call(api, tmp_path, monkeypatch):  # noqa: F811
     return run
 
 
-def test_full_cycle(call):
+def test_full_cycle(call, tmp_path):
     from mcp.server.mcpserver.exceptions import ToolError
     old = {"kind": "act", "number": "5", "doc_date": "2026-09-01", "external_id": "S-5", "buyer": {"name": "ООО «Ромашка»", "inn": BUYER},
            "lines": [{"title": "Работы", "qty": 1, "price": 30000}], "links": [{"order": "902", "amount": 10000}]}
@@ -80,6 +80,12 @@ def test_full_cycle(call):
         call("issue_closing_doc", **a, preview_key="0" * 64)
     n = call("issue_closing_doc", **a, preview_key=p["preview_key"])["document"]
     assert n["status"] == "issued" and n["files"][0]["role"] == "issued"
+    with pytest.raises(ToolError, match="создай его"):
+        call("export_closing_doc_file", doc_id=n["id"], file_id=n["files"][0]["id"])
+    (tmp_path / "ws" / "upd-private").mkdir(parents=True)
+    x = call("export_closing_doc_file", doc_id=n["id"], file_id=n["files"][0]["id"])
+    assert x["sha256_verified"] and os.path.getsize(x["path"]) == x["bytes"]
+    assert call("export_closing_doc_file", doc_id=n["id"], file_id=n["files"][0]["id"])["already_exported"]
     v = call("create_closing_doc_revision", doc_id=n["id"], expected_version=n["row_version"])["document"]
     assert v["revision"] == 1 and v["id"] != n["id"]
 
@@ -94,7 +100,7 @@ def test_full_cycle(call):
 
 def test_every_parameter_described(call):
     tools = [t for t in asyncio.run(call.m.server.list_tools()) if "closing_doc" in t.name]
-    assert len(tools) == 16
+    assert len(tools) == 17
     for t in tools:
         schema = getattr(t, "input_schema", None) or t.inputSchema
         bad = [k for k, v in schema["properties"].items() if not v.get("description")]

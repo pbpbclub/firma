@@ -4,7 +4,7 @@ import hashlib
 import json
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 MONEY = ("orders", "payments", "expenses", "creditors", "estimate_sets", "estimate_items", "master_ledger", "order_extras")
@@ -17,6 +17,7 @@ def api(migrated, tmp_path, monkeypatch):
     from routers import closing_docs, orders
     monkeypatch.setattr(closing_docs, "CLOSING_ROOT", tmp_path / "closing")
     monkeypatch.setattr(closing_docs, "SERVER_ROOTS", (tmp_path / "uploads",))
+    monkeypatch.setattr(closing_docs, "EXPORT_DIRS", {"warren": (str(tmp_path), "ws/upd-private")})
     monkeypatch.setattr(orders, "_transit_facts", lambda conn: {})
     c = migrated
     c.execute("INSERT INTO customers (id, name, full_name, inn) VALUES ('c1','Ромашка','ООО «Ромашка»',?)", (BUYER,))
@@ -32,8 +33,9 @@ def api(migrated, tmp_path, monkeypatch):
     c.commit()
     app = FastAPI()
 
-    async def user():
+    async def user(request: Request):
         from audit import current_actor
+        request.state.service_token = request.headers.get("x-test-human") is None
         current_actor.set("t@t")
         return {"email": "t@t"}
     app.dependency_overrides[get_current_user] = user
@@ -269,6 +271,51 @@ def test_files_search_patch(api, tmp_path):
     one(api)                                                              # номер снятого импорта свободен
     r = api.post(u + "/restore", json={"expected_version": d["row_version"]})
     assert r.json()["detail"]["code"] == "number_taken"
+
+
+def test_export_issued_pdf(api, tmp_path):
+    import os
+    from pathlib import Path
+    d = one(api)
+    d = api.post(f"/d/{d['id']}/files", data={"expected_version": 1}, files={"file": ("УПД 38.pdf", b"%PDF-1")}).json()
+    fid = d["files"][0]["id"]
+    u = f"/d/{d['id']}/files/{fid}/export"
+    code = lambda r: (r.status_code, r.json()["detail"]["code"])   # noqa: E731
+    assert code(api.post(u)) == (409, "not_issued_pdf")                   # импортированный, не выпущенный
+    api.db.execute("UPDATE closing_docs SET status='issued' WHERE id=?", (d["id"],))
+    api.db.execute("UPDATE closing_doc_files SET role='issued' WHERE id=?", (fid,))
+    api.db.commit()
+    snap = lambda: [[tuple(r) for r in api.db.execute(f"SELECT * FROM {t}")]   # noqa: E731
+                    for t in ("closing_docs", "closing_doc_files", "audit_log")]
+    before = snap()
+    assert code(api.post(u, headers={"X-Firma-Client": "yos"})) == (403, "export_forbidden")
+    assert code(api.post(u, headers={"X-Test-Human": "1"})) == (403, "export_forbidden")
+    assert code(api.post(u)) == (409, "export_dir_missing")
+    real = tmp_path / "elsewhere"
+    real.mkdir()
+    (tmp_path / "ws").mkdir()
+    box = tmp_path / "ws" / "upd-private"
+    box.symlink_to(real)
+    assert code(api.post(u)) == (409, "export_dir_missing") and not list(real.iterdir())
+    box.unlink()
+    box.mkdir(0o700)
+    r = api.post(u).json()
+    p = Path(r["path"])
+    assert p.parent == box and p.read_bytes() == b"%PDF-1" and not r["already_exported"]
+    assert oct(os.stat(p).st_mode & 0o777) == "0o600" and r["sha256"] == hashlib.sha256(b"%PDF-1").hexdigest()
+    assert api.post(u).json()["already_exported"] and list(box.iterdir()) == [p]
+    p.write_bytes(b"mine")
+    assert code(api.post(u)) == (409, "export_exists") and p.read_bytes() == b"mine"
+    p.unlink()
+    p.symlink_to(real / "x")
+    assert code(api.post(u)) == (409, "export_exists") and not list(real.iterdir())
+    p.unlink()
+    assert snap() == before, "выгрузка не меняет реестр"
+    assert api.post(f"/d/{one(api, number='2')['id']}/files/{fid}/export").status_code == 404
+    arch = Path(api.db.execute("SELECT path FROM closing_doc_files WHERE id=?", (fid,)).fetchone()[0])
+    arch.chmod(0o600)
+    arch.write_bytes(b"%PDF-9")
+    assert code(api.post(u)) == (409, "archive_mismatch") and not list(box.iterdir())
 
 
 XML = """<?xml version="1.0" encoding="windows-1251"?><Файл ИдФайл="ON_NSCHFDOPPR_{v}" ВерсФорм="{v}">

@@ -17,12 +17,13 @@ import logging
 import os
 import re
 import sqlite3
+import stat
 import uuid
 from datetime import date
 from pathlib import Path
 from typing import List, Literal, Optional
 
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -54,6 +55,8 @@ FILE_EXT = {"pdf", "xml", "xlsx", "xls", "docx", "doc", "png", "jpg", "jpeg", "z
 INLINE = {"pdf": "application/pdf", "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg"}
 # Откуда можно подшить файл, уже лежащий на сервере (акты и счета фин-агента)
 SERVER_ROOTS = (Path("/opt/fin-agent/data/uploads"), Path("/opt/fin-agent/data/invoices"))
+# Куда выгружается выпущенный PDF по просьбе агента: имя клиента MCP → (корень, подкаталог). Пути — только здесь
+EXPORT_DIRS = {"warren": ("/opt/warren-agent", "workspace/work/upd-private")}
 KIND = {"upd": "УПД", "act": "Акт", "ukd": "УКД"}
 EDO = ("unknown", "none", "sent", "delivered", "signed", "rejected", "annulled")
 LIVE = "('issued','registered')"
@@ -1501,6 +1504,96 @@ def attach_server_file(doc_id: str, body: ServerFileIn):
     if p.stat().st_size > MAX_FILE:
         raise HTTPException(400, "файл больше 30 МБ")
     return _attach(doc_id, body.expected_version, body.role, p.name, p.read_bytes())
+
+
+def _open_export_dir(root: str, sub: str) -> int:
+    """Дескриптор каталога выгрузки. Пишем под root в каталог агента, поэтому по ссылкам не ходим."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    fd = os.open(root, flags)
+    for part in Path(sub).parts:
+        try:
+            nxt = os.open(part, flags, dir_fd=fd)
+        finally:
+            os.close(fd)
+        fd = nxt
+    return fd
+
+
+def _same_file(dirfd: int, name: str, data: bytes) -> bool:
+    """Лежит ли под этим именем обычный файл с тем же содержимым."""
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dirfd)
+    except OSError:
+        return False
+    with os.fdopen(fd, "rb") as f:
+        st = os.fstat(f.fileno())
+        return stat.S_ISREG(st.st_mode) and st.st_size == len(data) and f.read(len(data) + 1) == data
+
+
+def _export(dirfd: int, name: str, data: bytes) -> bool:
+    """Положить файл без перезаписи (link не затирает). False — такой же уже лежит."""
+    tmp = f".{uuid.uuid4().hex}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=dirfd)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            owner = os.fstat(dirfd)
+            os.fchown(f.fileno(), owner.st_uid, owner.st_gid)
+            os.fsync(f.fileno())
+        try:
+            os.link(tmp, name, src_dir_fd=dirfd, dst_dir_fd=dirfd, follow_symlinks=False)
+            created = True
+        except FileExistsError:
+            created = False
+    finally:
+        os.unlink(tmp, dir_fd=dirfd)
+    if not _same_file(dirfd, name, data):
+        if created:
+            _fail(500, "export_mismatch", "записанный файл не сошёлся с архивом по SHA256 — не используй его")
+        _fail(409, "export_exists", f"в каталоге уже лежит другой файл {name} — не перезаписан")
+    return created
+
+
+@router.post("/{doc_id}/files/{file_id}/export")
+def export_file(doc_id: str, file_id: str, request: Request, x_firma_client: Optional[str] = Header(None)):
+    """Копия выпущенного PDF в закрытый каталог агента. Реестр не меняется, путь клиент не выбирает."""
+    target = EXPORT_DIRS.get(x_firma_client or "")
+    if not target or not getattr(request.state, "service_token", False):
+        _fail(403, "export_forbidden", "для этого клиента каталог выгрузки не заведён")
+    conn = _open()
+    try:
+        d = _row(conn, doc_id)
+        f = conn.execute("SELECT * FROM closing_doc_files WHERE id = ? AND doc_id = ?", (file_id, doc_id)).fetchone()
+    finally:
+        conn.close()
+    if not f:
+        raise HTTPException(404, "у этого документа нет такого файла")
+    if d["status"] != "issued" or f["role"] != "issued" or not f["filename"].lower().endswith(".pdf"):
+        _fail(409, "not_issued_pdf", "выгружается только PDF, созданный при выпуске действующего документа")
+    try:
+        data = Path(f["path"]).read_bytes()
+    except OSError:
+        raise HTTPException(404, "файла нет в архиве")
+    if hashlib.sha256(data).hexdigest() != f["sha256"]:
+        _fail(409, "archive_mismatch", "файл в архиве не сходится с SHA256 реестра — выгрузка остановлена")
+    root, sub = target
+    name = f"{f['sha256'][:12]}_{safe_filename(f['filename'])}"
+    folder = Path(root) / sub
+    try:
+        dirfd = _open_export_dir(root, sub)
+    except OSError:
+        _fail(409, "export_dir_missing", f"нет каталога {folder} (или на пути ссылка) — создай его: mkdir -p, права 700")
+    try:
+        created = _export(dirfd, name, data)
+    except OSError:
+        log.exception("closing doc %s: выгрузка файла %s", doc_id, file_id)
+        _fail(500, "export_failed", "файл не записан в каталог выгрузки")
+    finally:
+        os.close(dirfd)
+    log.info("closing doc %s: файл %s выгружен клиенту %s (created=%s)", doc_id, file_id, x_firma_client, created)
+    return {"doc_id": doc_id, "file_id": file_id, "document": _name(d), "path": str(folder / name), "bytes": len(data),
+            "sha256": f["sha256"], "sha256_verified": True, "already_exported": not created}
 
 
 @files_router.get("/files/{file_id}", dependencies=[Depends(file_auth)])

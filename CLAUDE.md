@@ -822,8 +822,13 @@ true` — UI честно говорит «парного движения не 
 - Автор — `учётка · агент`: MCP шлёт `X-Firma-Client`. Реквизиты ИП — `backend/requisites.py` (общие со счётом).
 - MCP: find_closing_docs, get_closing_doc, closing_docs_review (issues|coverage|numbers), preview_import/import_closing_docs,
   create_closing_doc_draft, update_closing_doc, create_closing_doc_revision, preview_issue/issue_closing_doc,
-  link/unlink/void/restore_closing_doc, attach_closing_doc_file, acknowledge_closing_doc_issue. Сквозной тест —
+  link/unlink/void/restore_closing_doc, attach_closing_doc_file, acknowledge_closing_doc_issue, export_closing_doc_file. Сквозной тест —
   `tests/test_closing_docs_mcp.py` (в системном python нет `mcp`: дописать в `sys.path` site-packages `/opt/hermes-runtime`).
+
+- **Выгрузка выпущенного PDF агенту** (24.12.2026, поручение Баффета): `POST /closing-docs/{doc}/files/{file}/export` —
+  только `status=issued` + `role=issued`, только сервисный токен и клиент из `EXPORT_DIRS` (warren →
+  `/opt/warren-agent/workspace/work/upd-private`). Путь клиент не выбирает; SHA256 до и после, без перезаписи, по
+  ссылкам не ходим (пишет root), файл 0600 на владельца каталога; каталога нет — 409 `export_dir_missing`.
 
 ### 🖊 Журнал: прежнее значение и «по чьей просьбе» (23.12.2026, права бухгалтера, этап 2)
 
