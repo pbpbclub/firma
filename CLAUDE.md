@@ -1415,6 +1415,12 @@ sudo /bin/cp ig-outreach-logger.zip /opt/firma/frontend/dist/ig-outreach-logger.
   выплаты и содержания, повтор — `already_allocated`. 🔒 До фиксации сверяются факт заказов и обороты мастеров:
   расхождение — 409 `cost_mismatch`|`ledger_mismatch`. `group_id` — только у новых строк; после отката группы повтор
   дописывает недостающее. `creditors.paid` не двигает (покрытие — `creditor_id`), начислений не создаёт.
+- **Расходы → плановые строки — `preview_link_expenses_to_obligations` / `link_expenses_to_obligations`** (24.12.2026,
+  поручение Баффета, ORD-104) → `POST /expenses/link-obligations {order_id, links:[{creditor_id, expense_ids[],
+  expected_rest?}], dry_run | preview_key}` (`routers/obligation_links.py`): пишет ТОЛЬКО `expenses.creditor_id` (L1),
+  строка остаётся открытой с остатком, `paid`/приёмка/смета/tx-ссылки не меняются; повтор — `already_linked`.
+  🔒 До фиксации сверяются факт заказа и лицевые счета всех мастеров: сдвиг — 409 `cost_would_change`|
+  `ledger_would_change`. `settled_by=none` не привязывает (`expense_not_paid`), сверх плана — `over_plan`.
 - **Журнал записей**: неизвестный исход (таймаут/5xx) держит бронь, модель снимает её
   `resolve_unconfirmed_write` после проверки в Фирме. Автор записи — заголовок `X-Firma-Client`
   (yos, warren…), без него `warren`.

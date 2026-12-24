@@ -10,7 +10,7 @@ from db import ensure_expense_segment_schema, ensure_brand_canon, ensure_order_a
 from db import ensure_zm_account_meta_schema, ensure_fx_rates_schema, ensure_abroad_categories_schema, ensure_abroad_infra_seed, ensure_zm_third_party_schema, ensure_zm_unmerge_schema, ensure_zm_merge_keep_schema, ensure_zm_self_transfer_schema
 from db import ensure_dossier_schema, ensure_closing_docs_schema
 from routers import orders, finance, catalog, taxes, users, estimates, funds
-from routers import customers, masters, zenmoney, admin, payee_rules, yos, work_types, brands, business_units, materials, expenses, general_expenses, suppliers, payments, rates, costing, accountable, ledger, media, reports, machine_usage, activities, fx, regions, third_party, dossiers, closing_docs, zen_split
+from routers import customers, masters, zenmoney, admin, payee_rules, yos, work_types, brands, business_units, materials, expenses, general_expenses, suppliers, payments, rates, costing, accountable, ledger, media, reports, machine_usage, activities, fx, regions, third_party, dossiers, closing_docs, zen_split, obligation_links
 
 app = FastAPI(title="Firma API", version="1.0")
 
@@ -49,6 +49,7 @@ app.include_router(suppliers.router, prefix="/api/suppliers", tags=["suppliers"]
 app.include_router(materials.router, prefix="/api/materials", tags=["materials"], **protected)
 app.include_router(expenses.router, prefix="/api/expenses", tags=["expenses"], **protected)
 app.include_router(zen_split.router, prefix="/api/expenses", tags=["expenses"], **protected)
+app.include_router(obligation_links.router, prefix="/api/expenses", tags=["expenses"], **protected)
 app.include_router(general_expenses.router, prefix="/api/general-expenses", tags=["general-expenses"], **protected)
 app.include_router(payments.router, prefix="/api/payments", tags=["payments"], **protected)
 app.include_router(accountable.router, prefix="/api/accountable", tags=["accountable"], **protected)
