@@ -1408,6 +1408,13 @@ sudo /bin/cp ig-outreach-logger.zip /opt/firma/frontend/dist/ig-outreach-logger.
   + `matched_by='bank-reconcile'`, всё или ничего; повтор — `already_linked`. 🔒 `group_id` не ставить: откат группы
   удаляет расходы. 🔒 Факт сверяется до/после, сдвиг — 409 `cost_would_change` (у транзита `_transit_facts` берёт
   одну строку на пару tx+заказ).
+- **Одна выплата ZenMoney → несколько строк — `preview_split_zenmoney_payout` / `split_zenmoney_payout`** (24.12.2026,
+  поручение Баффета) → `POST /expenses/split-zen {transaction_id, expected_amount, lines[], dry_run | preview_key}`
+  (`routers/zen_split.py`, owner). Строка: `expense_id` (существующий; `none`→`cash`, часть суммы — остаток отдельной
+  строкой `none`) | `order_id` (новый) | `purpose`+`master_id` (вне заказа). Всё или ничего; id новых строк выводятся из
+  выплаты и содержания, повтор — `already_allocated`. 🔒 До фиксации сверяются факт заказов и обороты мастеров:
+  расхождение — 409 `cost_mismatch`|`ledger_mismatch`. `group_id` — только у новых строк; после отката группы повтор
+  дописывает недостающее. `creditors.paid` не двигает (покрытие — `creditor_id`), начислений не создаёт.
 - **Журнал записей**: неизвестный исход (таймаут/5xx) держит бронь, модель снимает её
   `resolve_unconfirmed_write` после проверки в Фирме. Автор записи — заголовок `X-Firma-Client`
   (yos, warren…), без него `warren`.
