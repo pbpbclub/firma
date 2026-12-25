@@ -166,3 +166,32 @@ def test_read_only_order_scope_and_sums(env):
         with pytest.raises(HTTPException) as e:
             split(bad)
         assert e.value.status_code == code
+
+
+@pytest.mark.parametrize("settled", ["none", "offset"])
+@pytest.mark.parametrize("name", ["Борис", "Покраска"])
+def test_paid_on_obligation_survives_non_money_expense(env, name, settled):
+    """Оплату на строке гасит только расход, который сам посчитан в «потратили» (ревью 26.12.2026)."""
+    cred(env, "c-1", name, 10000, paid=4000, status="partial")
+    exp(env, "e-1", 3000, creditor_id="c-1", settled_by=settled)
+    assert three(split()) == (4000, 6000, 0)
+
+
+def test_accepted_unpaid_without_master_is_debt(env):
+    exp(env, "e-1", 3000, supplier="Цех", settled_by="none")
+    env.execute("INSERT INTO order_extras (id, order_id, title, price, cost) VALUES ('x-1','o-1','Доп',9000,5000)")
+    exp(env, "e-x", 2000, supplier="Цех", settled_by="none", extra_id="x-1")
+    r = split()
+    assert three(r) == (0, 3000, 5000)
+    assert {x["name"] for x in r["we_owe"]["items"]} == {"Цех"}
+    cred(env, "c-1", "Цех", 2500)                # часть разобрана строкой плана — не дважды
+    assert three(split()) == (0, 3000, 5000)
+
+
+def test_snoozed_plan_row_is_named_not_silent(env):
+    cred(env, "c-1", "Борис", 7000)
+    env.execute("INSERT INTO snoozes (entity_type, entity_id, reason) VALUES ('creditor','c-1','позже')")
+    env.commit()
+    r = split()
+    assert three(r) == (0, 0, 0) and r["to_spend"]["snoozed"] == 7000
+    assert [(w["code"], w["amount"]) for w in r["warnings"]] == [("snoozed_plan_rows", 7000)]

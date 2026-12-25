@@ -98,10 +98,12 @@ def build(conn, order_id: Optional[str] = None, detail: bool = False) -> dict:
         spend(oid, e["amount"], how, e["title"], source="expense", id=e["id"], date=e["expense_date"],
               payee=mname.get(e["master_id"]) or e["supplier"], creditor_id=e["creditor_id"],
               extra_id=e["extra_id"])
-    # Оплата, отмеченная на самом обязательстве, — тот же инвариант, что в _plan_fact.
+    # Оплата, отмеченная на самом обязательстве, — инвариант _plan_fact, но гасят её только расходы,
+    # которые сами посчитаны выше: none/offset денег не двигали и оплату не описывают.
     for c in conn.execute("""
             SELECT c.* FROM creditors c WHERE COALESCE(c.paid, 0) > 0 AND c.order_id IS NOT NULL
-               AND NOT EXISTS (SELECT 1 FROM expenses e WHERE e.order_id = c.order_id AND (
+               AND NOT EXISTS (SELECT 1 FROM expenses e WHERE e.order_id = c.order_id
+                   AND COALESCE(e.settled_by, 'cash') NOT IN ('none', 'offset') AND (
                      e.creditor_id = c.id
                   OR (e.finance_tx_id  IS NOT NULL AND e.finance_tx_id  = c.finance_tx_id)
                   OR (e.zenmoney_tx_id IS NOT NULL AND e.zenmoney_tx_id = c.zenmoney_tx_id)))"""):
@@ -128,6 +130,7 @@ def build(conn, order_id: Optional[str] = None, detail: bool = False) -> dict:
     # ── Ещё предстоит: открытые строки + допработы заказов в производстве ─────
     rest: list = []
     unaccepted: dict = {}                 # мастер → заказ → сколько его сальдо НЕ долг
+    snoozed_rest: dict = {}               # заказ → отложенные строки: вне to_spend, но не молча
     stale: list = []                      # открытые строки завершённых/отменённых/архивных
     outside: list = []                    # долги, которых нет ни в одном лицевом счёте
     in_ledger_paid = {(mid, x["ref_id"]): x["amount"] for mid, es in entries.items()
@@ -138,10 +141,17 @@ def build(conn, order_id: Optional[str] = None, detail: bool = False) -> dict:
         fixed = (c["kind"] or "") == "fixed"
         # Принятая неоплаченная работа по строке, не привязанной к мастеру: в сальдо её нет.
         if not ms and cid not in accrued:
+            # Оплата на самой строке (paid) закрывает и принятую по ней работу — та же max(), что в recognized.
+            moved = {"exact": 0.0, "name": 0.0}
             for s in cv.get("sources", []):
-                if s["source"] == "expense" and s["settled_by"] == "none":
-                    e = exps[s["expense_id"]]
-                    outside.append({**ref(oid), "master_id": e["master_id"], "amount": s["amount"], "title": e["title"],
+                if s["source"] == "expense" and s["settled_by"] != "none":
+                    moved["name" if s["level"] == "contractor" else "exact"] += s["amount"]
+            unpaid = _r(recognized(c, cv, with_ledger=False) - max(c["paid"] or 0, moved["exact"]) - moved["name"])
+            for s in cv.get("sources", []):
+                if s["source"] == "expense" and s["settled_by"] == "none" and unpaid > _EPS:
+                    e, amount = exps[s["expense_id"]], _r(min(s["amount"], unpaid))
+                    unpaid = _r(unpaid - amount)
+                    outside.append({**ref(oid), "master_id": e["master_id"], "amount": amount, "title": e["title"],
                                     "name": mname.get(e["master_id"]) or e["supplier"] or c["name"],
                                     "source": "expense", "id": e["id"]})
         if not live:
@@ -167,12 +177,25 @@ def build(conn, order_id: Optional[str] = None, detail: bool = False) -> dict:
                "master_id": ms[0] if ms else None, "plan": _r(c["total"]), "covered": recognized(c, cv),
                "rest": left, "advance_offset": 0.0, "to_spend": left, "due_date": c["due_date"],
                "ambiguous": cv.get("ambiguous", False)}
-        if left <= _EPS or cid in snoozed:
+        if left <= _EPS:
+            continue
+        if cid in snoozed:                # «убрано из актуального» — в сумму не берём, но называем
+            if oid in active and oid not in transit:
+                snoozed_rest.setdefault(oid, []).append(left)
             continue
         if oid in active and oid not in transit:
             rest.append(row)
         elif orders[oid]["status"] in ("completed", "cancelled") or orders[oid]["archived"]:
             stale.append(row)
+    # Принятая неоплаченная работа без мастера, не разобранная строками плана (в т.ч. по допработе):
+    # лицевого счёта у неё нет. Транзит в работе пропускаем — его факт уже включает все расходы.
+    for e in exps.values():
+        if e["settled_by"] != "none" or e["master_id"] or e["order_id"] not in orders or e["order_id"] in transit:
+            continue
+        left = _r((e["amount"] or 0) - used.get(e["id"], 0))
+        if left > _EPS:
+            outside.append({**ref(e["order_id"]), "master_id": None, "name": e["supplier"] or e["title"], "amount": left,
+                            "title": e["title"], "source": "expense", "id": e["id"]})
     by_extra: dict = {}
     for e in exps.values():
         if e["extra_id"]:
@@ -286,6 +309,10 @@ def build(conn, order_id: Optional[str] = None, detail: bool = False) -> dict:
         if x["order_id"] not in has_cred and x["order_id"] not in transit and (active[x["order_id"]]["cost_plan"] or 0) > _EPS:
             warnings.append({"code": "no_plan_rows", **ref(x["order_id"]), "amount": _r(active[x["order_id"]]["cost_plan"]),
                              "message": f"{x['order_title']}: план себестоимости есть, плановых строк нет — остаток не посчитан"})
+    for oid, v in snoozed_rest.items():
+        warnings.append({"code": "snoozed_plan_rows", **ref(oid), "amount": _r(sum(v)),
+                         "message": f"{orders[oid]['title']}: отложено строк плана — {len(v)} на {sum(v):.2f} ₽; "
+                                    "в «ещё предстоит» не входят, прогноз свободных денег выше на эту сумму"})
     done: dict = {}
     for x in stale:
         done.setdefault(x["order_id"], []).append(x["rest"])
@@ -309,6 +336,8 @@ def build(conn, order_id: Optional[str] = None, detail: bool = False) -> dict:
                      "advance_offset": _r(sum(r["advance_offset"] for x in scope for r in x["to_spend_rows"])),
                      "if_linked": _r(sum(x["to_spend_if_linked"] for x in scope)),
                      "reserved": _r(sum(x["reserved"] for x in scope)),
+                     # Отложенные строки: в total НЕ входят (как в «Осталось потратить»).
+                     "snoozed": _r(sum(sum(snoozed_rest.get(x["order_id"], [])) for x in scope)),
                      "count": sum(len(x["to_spend_rows"]) for x in scope)},
         "orders": scope,
         "warnings": [w for w in warnings if not order_id or w["order_id"] == order_id],

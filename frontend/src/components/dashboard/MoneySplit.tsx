@@ -68,6 +68,7 @@ export function MoneySplit({ data, error, isMobile }: { data: any; error: unknow
           {w.code === "expenses_not_linked" && <> — расходы на <b style={NUM}>{fmt(w.amount)}</b> не связаны со сметой, «ещё предстоит» может быть завышено</>}
           {w.code === "expenses_outside_estimate" && <> — расходы на <b style={NUM}>{fmt(w.amount)}</b> вне строк сметы</>}
           {w.code === "no_plan_rows" && <> — план <b style={NUM}>{fmt(w.amount)}</b> есть, плановых строк нет: остаток не посчитан</>}
+          {w.code === "snoozed_plan_rows" && <> — отложены строки плана на <b style={NUM}>{fmt(w.amount)}</b>: в «ещё предстоит» не входят</>}
           {w.code === "unused_plan_in_closed_order" && <> — заказ не в работе, а план на <b style={NUM}>{fmt(w.amount)}</b> открыт: в суммы не входит</>}
         </div>
       ))}
