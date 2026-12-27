@@ -2882,3 +2882,39 @@ def ensure_closing_docs_schema():
         conn.commit()
     finally:
         conn.close()
+
+
+def ensure_tax_book_schema():
+    """Налоговая книга ИП (27.12.2026, `tax_book.py`): тарифы по годам, датированные расчёты бухгалтера, движения
+    ЕНС, перенос 1% на следующий год, ручные отметки базы УСН. Тарифы сеются по одному на год — правка
+    через API не перетирается. Прочие годы вносятся с источником, а не угадываются."""
+    conn = get_production()
+    try:
+        conn.execute("""CREATE TABLE IF NOT EXISTS tax_tariffs (
+            year INTEGER PRIMARY KEY, usn_rate REAL NOT NULL DEFAULT 6, fixed REAL NOT NULL,
+            extra_rate REAL NOT NULL DEFAULT 1, extra_threshold REAL NOT NULL DEFAULT 300000,
+            extra_cap REAL, source TEXT)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS tax_calcs (
+            id TEXT PRIMARY KEY, year INTEGER NOT NULL, quarter INTEGER NOT NULL CHECK (quarter BETWEEN 1 AND 4),
+            calc_date TEXT NOT NULL, income_quarter REAL, income_ytd REAL NOT NULL, tax_ytd REAL, fixed_deduction REAL,
+            extra_deduction REAL, deduction REAL, prior_advances REAL, due REAL NOT NULL,
+            preliminary INTEGER NOT NULL DEFAULT 0, source TEXT NOT NULL, note TEXT,
+            created_by TEXT, created_at TEXT NOT NULL, voided_at TEXT, void_reason TEXT)""")
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_tax_calcs_live ON tax_calcs(year, quarter, calc_date) "
+                     "WHERE voided_at IS NULL")
+        conn.execute("""CREATE TABLE IF NOT EXISTS tax_ens (
+            id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('saldo','enp','offset')),
+            entry_date TEXT NOT NULL, amount REAL NOT NULL,
+            target TEXT CHECK (target IN ('usn','fixed','extra','penalty','other')),
+            target_year INTEGER, target_quarter INTEGER, doc TEXT, source TEXT NOT NULL,
+            created_by TEXT, created_at TEXT NOT NULL, voided_at TEXT, void_reason TEXT)""")
+        conn.execute("CREATE TABLE IF NOT EXISTS tax_extra_carry (year INTEGER PRIMARY KEY, amount REAL NOT NULL, note TEXT)")
+        conn.execute("""CREATE TABLE IF NOT EXISTS tax_income_marks (
+            tx_id TEXT PRIMARY KEY, taxable INTEGER NOT NULL, reason TEXT NOT NULL,
+            created_by TEXT, created_at TEXT DEFAULT (datetime('now')))""")
+        conn.executemany("INSERT OR IGNORE INTO tax_tariffs (year, fixed, source) VALUES (?,?,?)", [
+            (2025, 53658, "прежняя константа Фирмы; предел 1% не внесён"),
+            (2026, 57390, "бухгалтер, поручение 27.12.2026; предел 1% не внесён")])
+        conn.commit()
+    finally:
+        conn.close()

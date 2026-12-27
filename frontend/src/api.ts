@@ -214,6 +214,9 @@ export const accountableApi = {
 
 export const taxApi = {
   summary: () => api.get("/taxes/summary").then((r) => r.data),
+  book: (year: number) => api.get("/taxes/book", { params: { year } }).then((r) => r.data),
+  income: (year: number) => api.get("/taxes/income", { params: { year } }).then((r) => r.data),
+  history: (year: number) => api.get("/taxes/history", { params: { year } }).then((r) => r.data),
 };
 
 export const catalogApi = {

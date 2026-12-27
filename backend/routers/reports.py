@@ -424,26 +424,22 @@ def _weekly_income(weeks: int, monday: date) -> list[dict]:
 
 
 def _quarter_income(year: int) -> list[dict]:
-    """Доход по р/с по кварталам года — та же база, что `taxes.tax_summary`
-    (все поступления `direction='in'`, как считает УСН)."""
+    """Доход по р/с по кварталам года — та же база УСН, что в «Налогах» (`tax_book.income_rows`)."""
+    import tax_book
     out = [{"quarter": q, "income": 0.0} for q in (1, 2, 3, 4)]
     try:
-        conn = get_finance()
+        fin = get_finance()
     except Exception:
         return out
+    conn = get_production()
     try:
-        rows = conn.execute(
-            """SELECT (CAST(strftime('%m', date) AS INTEGER) + 2) / 3 q, SUM(amount) s
-                 FROM transactions
-                WHERE strftime('%Y', date) = ? AND direction = 'in' AND amount > 0
-                GROUP BY q""", (str(year),)).fetchall()
+        rows = tax_book.income_rows(fin, conn, year)
     except Exception:
         return out
     finally:
-        conn.close()
-    for r in rows:
-        if r["q"] and 1 <= r["q"] <= 4:
-            out[r["q"] - 1]["income"] = round(r["s"] or 0, 2)
+        fin.close(); conn.close()
+    for o in out:
+        o["income"] = tax_book.taxable_sum(rows, only=o["quarter"])
     return out
 
 

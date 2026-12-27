@@ -1,148 +1,222 @@
-import { fmtMoney as fmt } from "../components/ui/format";
+import { useState } from "react";
+import type { CSSProperties, ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { WarningCircle, CheckCircle } from "@phosphor-icons/react";
+import { taxApi } from "../api";
+import { fmtMoney as fmt, fmtDate } from "../components/ui/format";
 import { debtColor } from "../components/ui/type";
 import { QueryError } from "../components/ui/QueryError";
-import { useQuery } from "@tanstack/react-query";
 import { MONO } from "../components/ui/Num";
-import { taxApi } from "../api";
-import { useIsMobile, M } from "../components/ui/responsive";
-import { WarningCircle, CheckCircle } from "@phosphor-icons/react";
+import { useIsMobile, HScroll } from "../components/ui/responsive";
 
+// Налоговая книга: расчёт Фирмы рядом с расчётом бухгалтера. Экран только читает —
+// расчёты, зачёты и сальдо ЕНС вносит Уоррен через MCP (решение Юры 27.12.2026).
 
-function ThinBar({ pct, color = "#E8592A" }: { pct: number; color?: string }) {
+const LABEL: CSSProperties = { fontSize: 11, color: "#A89070", letterSpacing: "0.06em" };
+const NUM: CSSProperties = { fontFamily: MONO, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" };
+const HINT: CSSProperties = { fontSize: 11, color: "#A89070", marginTop: 6 };
+const TARGET: Record<string, string> = { usn: "УСН", fixed: "фиксированные взносы", extra: "взнос 1%", penalty: "пени и штрафы", other: "прочее" };
+const STATE: Record<string, string> = { current: "действует", history: "прежний", void: "аннулирован" };
+const signed = (n: number) => (n > 0 ? "+" : n < 0 ? "−" : "") + fmt(Math.abs(n));
+
+function Tab({ on, onClick, children }: { on: boolean; onClick: () => void; children: ReactNode }) {
   return (
-    <div style={{ height: 2, background: "#EDEBE6", marginTop: 10 }}>
-      <div style={{ height: 2, background: color, width: `${Math.min(100, pct)}%`, transition: "width 0.5s" }} />
+    <button onClick={onClick} style={{ background: "none", border: "none", padding: "6px 0", cursor: "pointer", fontSize: 13,
+      fontFamily: "inherit", whiteSpace: "nowrap", color: on ? "#1A1A1A" : "#A89070", fontWeight: on ? 600 : 400,
+      borderBottom: `2px solid ${on ? "#E8592A" : "transparent"}` }}>{children}</button>
+  );
+}
+
+function Row({ left, sub, right, color = "#1A1A1A" }: { left: ReactNode; sub?: ReactNode; right: ReactNode; color?: string }) {
+  return (
+    <div style={{ display: "flex", justifyContent: "space-between", gap: 16, padding: "8px 0", borderBottom: "1px solid #F2EFE9", alignItems: "baseline" }}>
+      <div style={{ minWidth: 0 }}>
+        <div style={{ fontSize: 12, color: "#1A1A1A", overflowWrap: "anywhere" }}>{left}</div>
+        {sub && <div style={{ fontSize: 11, color: "#A89070", overflowWrap: "anywhere" }}>{sub}</div>}
+      </div>
+      <div style={{ ...NUM, fontSize: 13, fontWeight: 600, color, flexShrink: 0 }}>{right}</div>
+    </div>
+  );
+}
+
+function Quarters({ qs }: { qs: any[] }) {
+  const rows: [string, (q: any) => ReactNode, boolean?][] = [
+    ["Доход квартала", q => fmt(q.income_quarter)],
+    ["Доход с начала года", q => fmt(q.income_ytd)],
+    ["Налог с начала года", q => fmt(q.tax_ytd)],
+    ["Вычет: фиксированные", q => fmt(q.fixed_deduction)],
+    ["Вычет: 1%", q => fmt(q.extra_deduction)],
+    ["Авансы прошлых кварталов", q => fmt(q.prior_advances)],
+    ["К доплате", q => <b style={{ color: debtColor(Math.max(0, q.due), "out") }}>{q.due < 0 ? signed(q.due) : fmt(q.due)}</b>, true],
+    ["Срок", q => fmtDate(q.deadline)],
+    ["Зачтено с ЕНС", q => fmt(q.offset)],
+    ["Бухгалтер", q => !q.accountant ? "—" : <>{fmt(q.accountant.due)}<div style={{ fontSize: 10, color: "#A89070" }}>
+      {fmtDate(q.accountant.calc_date)}{q.accountant.preliminary ? ", предв." : ""}</div></>, true],
+    ["Сверка", q => !q.check ? "—" : q.check.matches ? <span style={{ color: "#4A7C59" }}>сошлось</span>
+      : <span style={{ color: "#8B3A3A" }}>{q.check.diff.due ? signed(q.check.diff.due) : "расходится"}</span>],
+  ];
+  const cell: CSSProperties = { padding: "8px 14px", textAlign: "right", fontSize: 13, ...NUM };
+  return (
+    <HScroll>
+      <table style={{ borderCollapse: "collapse", width: "100%", maxWidth: 900 }}>
+        <thead><tr style={{ borderBottom: "1px solid #EDEBE6" }}><th />
+          {qs.map(q => <th key={q.quarter} style={{ ...cell, ...LABEL, fontWeight: 400 }}>Q{q.quarter}</th>)}</tr></thead>
+        <tbody>
+          {rows.map(([name, render, strong]) => (
+            <tr key={name} style={{ borderBottom: "1px solid #F2EFE9" }}>
+              <td style={{ padding: "8px 14px 8px 0", fontSize: 12, color: strong ? "#1A1A1A" : "#6B6355", fontWeight: strong ? 600 : 400, whiteSpace: "nowrap" }}>{name}</td>
+              {qs.map(q => <td key={q.quarter} style={cell}>{render(q)}</td>)}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </HScroll>
+  );
+}
+
+function Income({ year }: { year: number }) {
+  const { data, isLoading, isError, error } = useQuery({ queryKey: ["taxes", "income", year], queryFn: () => taxApi.income(year) });
+  if (isError) return <QueryError error={error} what="поступления" />;
+  if (isLoading || !data) return <div style={HINT}>Загружаем...</div>;
+  return (
+    <div style={{ maxWidth: 900 }}>
+      <div style={{ fontSize: 12, color: "#6B6355", marginBottom: 8 }}>
+        В базе {fmt(data.taxable)}, не в базе {fmt(data.excluded)}, поступлений {data.count}
+      </div>
+      {[...data.items].reverse().map((r: any) => (
+        <Row key={r.id} left={r.counterparty || "—"} color={r.taxable ? "#4A7C59" : "#A89070"} right={fmt(r.amount)}
+          sub={<>{fmtDate(r.date)} · {r.purpose}{!r.taxable && <b style={{ color: "#1A1A1A" }}> · не в базе: {r.reason}</b>}</>} />
+      ))}
+    </div>
+  );
+}
+
+function History({ year }: { year: number }) {
+  const { data, isLoading, isError, error } = useQuery({ queryKey: ["taxes", "history", year], queryFn: () => taxApi.history(year) });
+  if (isError) return <QueryError error={error} what="историю налогов" />;
+  if (isLoading || !data) return <div style={HINT}>Загружаем...</div>;
+  const gray = (v: unknown) => (v ? "#A89070" : "#1A1A1A");
+  return (
+    <div style={{ maxWidth: 900, display: "flex", flexDirection: "column", gap: 24 }}>
+      <div>
+        <div style={LABEL}>РАСЧЁТЫ БУХГАЛТЕРА</div>
+        {!data.calculations.length && <div style={HINT}>За {year} год расчёты ещё не внесены</div>}
+        {data.calculations.map((c: any) => (
+          <Row key={c.id} color={gray(c.state !== "current")} right={fmt(c.due)}
+            left={`Q${c.quarter} · от ${fmtDate(c.calc_date)} · ${STATE[c.state]}${c.preliminary ? " · предварительный" : ""}`}
+            sub={[`доход ${fmt(c.income_ytd)}`, c.source, c.note, c.void_reason].filter(Boolean).join(" · ")} />
+        ))}
+      </div>
+      <div>
+        <div style={LABEL}>САЛЬДО И ЗАЧЁТЫ ЕНС</div>
+        {!data.ens_entries.length && <div style={HINT}>Записей ещё нет</div>}
+        {data.ens_entries.map((e: any) => (
+          <Row key={e.id} color={gray(e.voided_at)} right={e.kind === "saldo" ? signed(e.amount) : fmt(e.amount)}
+            left={`${fmtDate(e.entry_date)} · ${e.kind === "saldo" ? "сальдо ЕНС" : e.kind === "enp" ? "ЕНП не с р/с"
+              : `зачёт: ${TARGET[e.target]}${e.target_quarter ? ` Q${e.target_quarter}` : ""} ${e.target_year ?? ""}`}${e.voided_at ? " · аннулировано" : ""}`}
+            sub={[e.doc, e.source, e.void_reason].filter(Boolean).join(" · ")} />
+        ))}
+      </div>
+      <div>
+        <div style={LABEL}>ЕНП С РАСЧЁТНОГО СЧЁТА</div>
+        {data.enp_bank.map((p: any) => <Row key={p.id} left={p.counterparty} sub={`${fmtDate(p.date)} · ${p.purpose}`} right={fmt(p.amount)} />)}
+      </div>
     </div>
   );
 }
 
 export default function Taxes() {
-  const { data, isLoading, isError, error } = useQuery({ queryKey: ["taxes"], queryFn: taxApi.summary });
-  const isMobile = useIsMobile();   // хуки — до ранних return
+  const now = new Date().getFullYear();
+  const [year, setYear] = useState(now);
+  const [view, setView] = useState<"book" | "income" | "history">("book");
+  const isMobile = useIsMobile();
+  const { data, isLoading, isError, error } = useQuery({ queryKey: ["taxes", "book", year], queryFn: () => taxApi.book(year) });
 
-  if (isLoading) return <div style={{ padding: 48, color: "#A89070", fontSize: 13 }}>Загружаем...</div>;
-  if (isError) return <QueryError error={error} what="налоговую сводку" />;
-  if (!data) return null;
-
-  const threshold300k = Math.min(100, (data.income_year / 300000) * 100);
-  const section = { padding: isMobile ? "16px 16px" : "20px 28px", borderBottom: "1px solid #EDEBE6" };
+  const section: CSSProperties = { padding: isMobile ? "16px" : "20px 28px", borderBottom: "1px solid #EDEBE6" };
+  const q = data?.quarters?.[data.quarters.length - 1];
+  const due = Math.max(0, q?.due ?? 0);
+  const saldo = data?.ens?.saldo;
 
   return (
     <div style={{ display: "flex", flexDirection: "column" }}>
-
-      {/* Header */}
-      <div style={{ padding: "24px 28px 20px", borderBottom: "1px solid #EDEBE6" }}>
-        <div style={{ fontSize: 26, fontWeight: 700, color: "#1A1A1A", letterSpacing: "-0.03em" }}>
-          Налоги
+      <div style={{ padding: isMobile ? "16px 16px 0" : "24px 28px 0", borderBottom: "1px solid #EDEBE6" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 16 }}>
+          <div style={{ fontSize: 26, fontWeight: 700, color: "#1A1A1A", letterSpacing: "-0.03em" }}>Налоги</div>
+          <div style={{ display: "flex", gap: 16 }}>
+            {[now - 1, now].map(y => <Tab key={y} on={y === year} onClick={() => setYear(y)}>{y}</Tab>)}
+          </div>
+        </div>
+        <div style={{ display: "flex", gap: 24, marginTop: 14 }}>
+          <Tab on={view === "book"} onClick={() => setView("book")}>Расчёт</Tab>
+          <Tab on={view === "income"} onClick={() => setView("income")}>Поступления</Tab>
+          <Tab on={view === "history"} onClick={() => setView("history")}>История</Tab>
         </div>
       </div>
 
-      {/* Alert */}
-      <div style={{
-        ...section,
-        display: "flex", alignItems: "flex-start", gap: 12,
-        // Налог к уплате — наш долг государству, то есть кредиторка (правило 24.08.2026).
-        borderLeft: `3px solid ${debtColor(data.tax_to_pay, "out")}`,
-      }}>
-        {data.tax_to_pay > 0
-          ? <WarningCircle size={17} style={{ color: debtColor(data.tax_to_pay, "out"), flexShrink: 0, marginTop: 1 }} />
-          : <CheckCircle size={17} style={{ color: "#4A7C59", flexShrink: 0, marginTop: 1 }} />
-        }
-        <div>
-          <div style={{ fontSize: 14, fontWeight: 600, color: data.tax_to_pay > 0 ? debtColor(data.tax_to_pay, "out") : "#4A7C59" }}>
-            {data.tax_to_pay > 0
-              ? `К уплате: ${fmt(data.tax_to_pay)} до ${data.deadline}`
-              : "Налоги за квартал покрыты взносами"}
-          </div>
-          <div style={{ fontSize: 12, color: "#A89070", marginTop: 4 }}>
-            Q{data.quarter} {data.year} · УСН 6%
-          </div>
-        </div>
-      </div>
-
-      {/* 4 metric columns */}
-      <div style={{ display: "grid", gridTemplateColumns: isMobile ? "repeat(2, 1fr)" : "repeat(4, 1fr)", borderBottom: "1px solid #EDEBE6" }}>
-        {[
-          { label: "ДОХОДЫ ЗА ГОД", value: fmt(data.income_year), sub: `Налог: ${fmt(data.tax_year)}`, pct: 100 },
-          { label: "ДОХОДЫ ЗА КВАРТАЛ", value: fmt(data.income_quarter), sub: `6% = ${fmt(data.tax_quarter)}`, pct: data.income_year > 0 ? (data.income_quarter / data.income_year) * 100 : 0 },
-          { label: "СТРАХОВЫЕ ВЗНОСЫ", value: fmt(data.insurance_fixed), sub: `Уплачено: ${fmt(data.insurance_paid)}`, pct: data.insurance_fixed > 0 ? Math.min(100, (data.insurance_paid / data.insurance_fixed) * 100) : 0 },
-          { label: "ВЫЧЕТ ВЗНОСОВ", value: `−${fmt(data.insurance_deduction)}`, sub: "уменьшает налог", color: "#4A7C59", pct: data.tax_quarter > 0 ? Math.min(100, (data.insurance_deduction / data.tax_quarter) * 100) : 0 },
-        ].map((item, i) => (
-          <div key={item.label} style={{ padding: isMobile ? "14px 16px" : "20px 24px",
-                                          borderRight: (isMobile ? i % 2 === 0 : i < 3) ? "1px solid #EDEBE6" : "none",
-                                          borderBottom: isMobile && i < 2 ? "1px solid #EDEBE6" : "none" }}>
-            <div style={{ fontSize: 10, color: "#A89070", letterSpacing: "0.06em", marginBottom: 8 }}>{item.label}</div>
-            <div style={{ fontSize: 19, fontWeight: 700, color: item.color ?? "#1A1A1A", fontFamily: MONO, fontVariantNumeric: "tabular-nums" }}>{item.value}</div>
-            <div style={{ fontSize: 11, color: "#A89070", marginTop: 6 }}>{item.sub}</div>
-            <ThinBar pct={item.pct} color={item.color ?? "#E8592A"} />
-          </div>
-        ))}
-      </div>
-
-      {/* 300k threshold */}
-      <div style={section}>
-        <div style={{ display: "flex", gap: 48, alignItems: "flex-start", ...(isMobile ? M.labeled : null) }}>
-          <div style={{ fontSize: 11, color: "#A89070", letterSpacing: "0.04em", width: isMobile ? "auto" : 80, paddingTop: 2 }}>ПОРОГ 300К</div>
-          <div style={{ flex: 1, maxWidth: 480 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, color: "#1A1A1A", marginBottom: 8 }}>
-              <span style={{ fontWeight: 600, fontFamily: MONO, fontVariantNumeric: "tabular-nums" }}>{fmt(data.income_year)}</span>
-              <span style={{ color: "#A89070", fontFamily: MONO, fontVariantNumeric: "tabular-nums" }}>300 000 ₽</span>
-            </div>
-            <div style={{ height: 2, background: "#EDEBE6" }}>
-              <div style={{
-                height: 2,
-                background: threshold300k >= 100 ? "#E8592A" : "#4A7C59",
-                width: `${threshold300k}%`,
-                transition: "width 0.5s",
-              }} />
-            </div>
-            <div style={{ fontSize: 12, color: "#A89070", marginTop: 8 }}>
-              {threshold300k >= 100
-                ? `Превышено на ${fmt(data.income_year - 300000)} → доп. взносы ${fmt((data.income_year - 300000) * 0.01)}`
-                : `Осталось ${fmt(300000 - data.income_year)} до порога`}
+      {view === "income" && <div style={section}><Income year={year} /></div>}
+      {view === "history" && <div style={section}><History year={year} /></div>}
+      {view === "book" && isLoading && <div style={{ padding: 48, color: "#A89070", fontSize: 13 }}>Загружаем...</div>}
+      {view === "book" && isError && <QueryError error={error} what="налоговую книгу" />}
+      {view === "book" && data && q && (
+        <>
+          {/* Налог к уплате — наш долг государству, то есть кредиторка (правило 24.08.2026). */}
+          <div style={{ ...section, display: "flex", gap: 12, borderLeft: `3px solid ${debtColor(due, "out")}` }}>
+            {due > 0 ? <WarningCircle size={17} style={{ color: debtColor(due, "out"), flexShrink: 0, marginTop: 1 }} />
+              : <CheckCircle size={17} style={{ color: "#4A7C59", flexShrink: 0, marginTop: 1 }} />}
+            <div>
+              <div style={{ fontSize: 14, fontWeight: 600, color: due > 0 ? debtColor(due, "out") : "#4A7C59" }}>
+                {due > 0 ? `УСН за Q${q.quarter}: доплатить ${fmt(due)} до ${fmtDate(q.deadline)}` : `УСН за Q${q.quarter}: доплаты нет`}
+              </div>
+              <div style={{ fontSize: 12, color: "#A89070", marginTop: 4 }}>
+                {q.check?.matches ? `Сошлось с бухгалтером от ${fmtDate(q.accountant.calc_date)}. ` : ""}
+                Расчёт по поступлениям до {fmtDate(data.bank_last_date)}, без учёта остатка на ЕНС
+              </div>
+              {data.issues.map((t: string) => <div key={t} style={{ fontSize: 12, color: "#8B3A3A", marginTop: 4 }}>{t}</div>)}
             </div>
           </div>
-        </div>
-      </div>
 
-      {/* Оплачено в ФНС — фактические платежи (авто-распознанные из банка).
-          Это «контрагент-налоговая»: все платежи Казначейству/ФНС собираются здесь,
-          в Разноску они не попадают. */}
-      {(data.tax_payments?.length ?? 0) > 0 && (
-        <div style={section}>
-          <div style={{ display: "flex", alignItems: "baseline", gap: 16, marginBottom: 4 }}>
-            <div style={{ fontSize: 11, color: "#A89070", letterSpacing: "0.06em" }}>ОПЛАЧЕНО В ФНС</div>
-            <div style={{ fontSize: 10, color: "#C8C0B0" }}>платежи Казначейству/ФНС распознаются автоматически, в Разноску не попадают</div>
-          </div>
-          <div style={{ display: "grid", gridTemplateColumns: isMobile ? "repeat(2, 1fr)" : "repeat(3, minmax(0, 220px))", gap: isMobile ? "12px 16px" : "0 24px", margin: "12px 0 6px" }}>
+          <div style={{ display: "grid", gridTemplateColumns: isMobile ? "repeat(2, 1fr)" : "repeat(4, 1fr)", borderBottom: "1px solid #EDEBE6" }}>
             {[
-              { label: `ЗА ${data.year} ГОД`, value: fmt(data.tax_paid_year), color: "#1A1A1A" },
-              { label: "ЗА ВСЁ ВРЕМЯ", value: fmt(data.tax_paid_total), color: "#1A1A1A" },
-              {
-                label: `К НАЧИСЛЕННОМУ ${data.year} (6%)`,
-                value: (data.tax_paid_year - data.tax_year >= 0 ? "+" : "−") + fmt(Math.abs(data.tax_paid_year - data.tax_year)),
-                color: data.tax_paid_year - data.tax_year >= 0 ? "#4A7C59" : "#8B3A3A",
-              },
-            ].map(m => (
-              <div key={m.label}>
-                <div style={{ fontSize: 10, color: "#A89070", letterSpacing: "0.06em", marginBottom: 6 }}>{m.label}</div>
-                <div style={{ fontSize: 17, fontWeight: 700, color: m.color, fontFamily: MONO, fontVariantNumeric: "tabular-nums" }}>{m.value}</div>
+              { label: "ДОХОД ЗА ГОД", value: fmt(data.income_year), sub: data.income_excluded ? `не в базе ${fmt(data.income_excluded)}` : "все поступления р/с" },
+              { label: "НАЛОГ ДО ВЫЧЕТА", value: fmt(q.tax_ytd), sub: `УСН ${data.tariff?.usn_rate ?? 6}%` },
+              { label: "ВЫЧЕТ ВЗНОСОВ", value: `−${fmt(q.deduction)}`, sub: "по начислению, до оплаты", color: "#4A7C59" },
+              { label: "САЛЬДО ЕНС", value: saldo ? signed(saldo.amount) : "—", color: saldo ? (saldo.amount < 0 ? "#8B3A3A" : "#4A7C59") : "#A89070",
+                sub: saldo ? `на ${fmtDate(saldo.entry_date)}${data.ens.enp_after_saldo ? `, после уплачено ${fmt(data.ens.enp_after_saldo)}` : ""}` : "ещё не внесено" },
+            ].map((m, i) => (
+              <div key={m.label} style={{ padding: isMobile ? "14px 16px" : "20px 24px",
+                borderRight: (isMobile ? i % 2 === 0 : i < 3) ? "1px solid #EDEBE6" : "none",
+                borderBottom: isMobile && i < 2 ? "1px solid #EDEBE6" : "none" }}>
+                <div style={{ ...LABEL, fontSize: 10, marginBottom: 8 }}>{m.label}</div>
+                <div style={{ ...NUM, fontSize: 19, fontWeight: 700, color: m.color ?? "#1A1A1A" }}>{m.value}</div>
+                <div style={HINT}>{m.sub}</div>
               </div>
             ))}
           </div>
-          <div style={{ marginTop: 14 }}>
-            {data.tax_payments.map((p: any) => (
-              <div key={p.id} style={{ display: "grid", gridTemplateColumns: "90px 1fr 110px", gap: 12, padding: "8px 0", borderBottom: "1px solid #F2EFE9", alignItems: "baseline" }}>
-                <div style={{ fontSize: 11, color: "#A89070", fontFamily: MONO }}>{p.date}</div>
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontSize: 12, color: "#1A1A1A", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.counterparty}</div>
-                  {p.purpose && <div style={{ fontSize: 10, color: "#A89070", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.purpose}</div>}
-                </div>
-                <div style={{ fontSize: 13, fontWeight: 600, color: "#8B3A3A", textAlign: "right", fontFamily: MONO, fontVariantNumeric: "tabular-nums" }}>−{fmt(p.amount)}</div>
-              </div>
-            ))}
+
+          <div style={section}>
+            <div style={{ ...LABEL, marginBottom: 8 }}>ПО КВАРТАЛАМ</div>
+            {/* на телефоне видно одну-две колонки — первым текущий квартал */}
+            <Quarters qs={isMobile ? [...data.quarters].reverse() : data.quarters} />
           </div>
-        </div>
+
+          <div style={{ ...section, display: "grid", gridTemplateColumns: isMobile ? "1fr" : "1fr 1fr", gap: isMobile ? 24 : 48, maxWidth: 1000 }}>
+            <div>
+              <div style={LABEL}>СТРАХОВЫЕ ВЗНОСЫ ЗА {year}</div>
+              {data.contributions.map((c: any) => (
+                <Row key={c.kind} left={c.kind === "fixed" ? "Фиксированные" : "1% с дохода свыше 300 000 ₽"}
+                  sub={`до ${fmtDate(c.deadline)} · зачтено ${fmt(c.offset)}`} right={fmt(c.accrued)} />
+              ))}
+              {data.extra_carry.to_next_year > 0 && <div style={HINT}>В вычет {year + 1} года перенесено {fmt(data.extra_carry.to_next_year)}</div>}
+              {data.extra_carry.from_previous_year > 0 && <div style={HINT}>В вычет вошло {fmt(data.extra_carry.from_previous_year)} из 1% за {year - 1} год</div>}
+            </div>
+            <div>
+              <div style={LABEL}>ЕДИНЫЙ НАЛОГОВЫЙ СЧЁТ, {year}</div>
+              <Row left="ЕНП с расчётного счёта" sub={`платежей ${data.ens.enp_bank_count}, из выписки`} right={fmt(data.ens.enp_bank)} />
+              <Row left="ЕНП другими путями" right={fmt(data.ens.enp_other)} />
+              <Row left="Зачтено налоговой" sub="по внесённым записям" right={fmt(data.ens.offsets)} />
+            </div>
+          </div>
+        </>
       )}
     </div>
   );
