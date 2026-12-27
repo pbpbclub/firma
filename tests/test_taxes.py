@@ -142,6 +142,10 @@ def test_tariffs(api):
     import db
     db.ensure_tax_book_schema()
     assert api.db.execute("SELECT fixed FROM tax_tariffs WHERE year=2027").fetchone()[0] == 61000
+    row = lambda: tuple(api.db.execute("SELECT fixed, extra_cap, usn_rate, extra_threshold FROM tax_tariffs WHERE year=2027").fetchone())  # noqa: E731
+    assert put(fixed=61000, expected_fixed=61000, extra_cap=300000, usn_rate=5, extra_threshold=400000) == 200
+    assert put(fixed=62000, expected_fixed=61000) == 200 and row() == (62000, 300000, 5, 400000)
+    assert put(fixed=62000, expected_fixed=62000, extra_cap=None) == 200 and row() == (62000, None, 5, 400000)
 
 
 def test_mcp(api, tmp_path, monkeypatch):

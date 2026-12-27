@@ -289,7 +289,9 @@ def put_tariff(year: int, body: TariffIn, user=Depends(get_current_user)):
         old = tb.tariff(conn, year)
         if not _same(old and old["fixed"], body.expected_fixed):
             _refuse(409, "tariff_changed", f"Сейчас фиксированные взносы {year}: {old['fixed'] if old else 'не заведены'}", current=old)
-        new = {"year": year, **body.model_dump(exclude={"expected_fixed"})}
+        # Непереданное поле заведённого тарифа остаётся прежним (дефолты — только новому году); extra_cap=null — снять предел.
+        new = {"year": year, **body.model_dump(exclude={"expected_fixed"}), **{
+            k: v for k, v in (old or {}).items() if k in TariffIn.model_fields and k not in body.model_fields_set}}
         conn.execute("DELETE FROM tax_tariffs WHERE year = ?", (year,))
         _insert(conn, "tax_tariffs", new)
         audit(conn, "tax_tariff", year, "update" if old else "create", f"Тариф {year}: взносы {body.fixed:g} ₽", before_row=old)

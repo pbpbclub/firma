@@ -107,6 +107,23 @@ def test_paid_on_obligation_not_doubled_with_expense(env):
     assert three(split()) == (4000, 5000, 0)
 
 
+@pytest.mark.parametrize("master", ["m-b", None])
+def test_paid_above_linked_expense_is_spent(env, master):
+    """paid 4 000, расходом заведена 1 000: разница 3 000 не пропадает из сводки (ревью 28.12.2026)."""
+    cred(env, "c-1", "Борис", 9000, paid=4000, status="partial")
+    exp(env, "e-1", 1000, master_id=master, creditor_id="c-1")
+    assert three(split()) == (4000, 5000, 0)
+    exp(env, "e-2", 5000, master_id=master, creditor_id="c-1")
+    assert three(split()) == (6000, 3000, 0)
+
+
+def test_one_expense_covers_two_paid_lines_once(env):
+    for cid in ("c-1", "c-2"):
+        cred(env, cid, "Борис", 5000, paid=800, status="partial", finance_tx_id="tx")
+    exp(env, "e-1", 1000, master_id="m-b", finance_tx_id="tx")
+    assert split()["spent"]["total"] == 1600
+
+
 def test_unstarted_and_closed_orders_outside_plan(env):
     cred(env, "c-est", "Борис", 5000, order="o-4")
     cred(env, "c-old", "Борис", 7000, order="o-3")

@@ -150,6 +150,22 @@ def test_repeat_with_changed_fields_is_not_already_allocated(env, fix):
     assert call(three())["status"] == "already_allocated"
 
 
+def test_exact_repeat_survives_later_link_and_edit(env):
+    """Привязка к плану и смена категории другими ручками — не «разнесено иначе» (ревью 28.12.2026)."""
+    from routers.obligation_links import LinkObligationsIn, link_obligations
+    from routers.orders import ExpenseIn, update_expense
+    lines = three(creditor_id=None)
+    eid = write(lines)["lines"][1]["expense_id"]
+    b = dict(order_id="o-98", links=[dict(creditor_id="c-98", expense_ids=[eid])])
+    key = link_obligations(LinkObligationsIn(**b, dry_run=True), U)["preview_key"]
+    link_obligations(LinkObligationsIn(**b, preview_key=key), U)
+    e = dict(env.execute("SELECT * FROM expenses WHERE id=?", (eid,)).fetchone())
+    assert e["creditor_id"] == "c-98"
+    update_expense("o-98", eid, ExpenseIn(**{**{k: v for k, v in e.items() if k in ExpenseIn.model_fields}, "category": "other"}))
+    assert call(lines)["status"] == "already_allocated"
+    refused(env, "already_allocated_differently", three(creditor_id=None, category="delivery"))
+
+
 @pytest.mark.parametrize("sql,error", [
     ("UPDATE expenses SET zenmoney_tx_id='z' WHERE id='exp-1400'", "expense_busy"),
     ("UPDATE expenses SET settled_by='advance' WHERE id='exp-1400'", "expense_busy"),

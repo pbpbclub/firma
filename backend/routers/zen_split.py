@@ -158,6 +158,16 @@ def _ledger(conn, master_id: str) -> dict:
             "money_out": _r(sum(e["amount"] for e in entries if e["kind"] in ("payment", "advance", "third_party")))}
 
 
+def _as_created(conn, expense_id: str, now) -> dict:
+    """Строка, какой её завела разноска: снимок «до» самой ранней правки после создания; не правили — нынешняя."""
+    first = conn.execute(
+        """SELECT changes FROM audit_log WHERE entity_type = 'expense' AND entity_id = ? AND changes IS NOT NULL
+              AND rowid > (SELECT COALESCE(MAX(rowid), 0) FROM audit_log
+                            WHERE entity_type = 'expense' AND entity_id = ? AND action = 'create')
+            ORDER BY rowid LIMIT 1""", (expense_id, expense_id)).fetchone()
+    return {**dict(now), **(json.loads(first["changes"]) if first else {})}
+
+
 def _plan_line(conn, n: int, line: SplitLine, tx: dict, new_id: str, used: list, claimed: dict) -> dict:
     """Проверить строку и сказать, что с ней будет. В базу не пишет.
 
@@ -213,10 +223,13 @@ def _plan_line(conn, n: int, line: SplitLine, tx: dict, new_id: str, used: list,
         if _r(own["amount"]) != _r(line.amount):
             _refuse(409, "already_allocated_differently", f"Строка {n}: уже заведена и потом исправлена на {_r(own['amount']):g} ₽")
         # Эти поля в id строки не входят: без сверки исправленный повтор ответил бы «уже разнесено», а правка пропала.
-        differs = [f"{what} {was or 'нет'}, а передано {now or 'нет'}" for what, was, now in (
-            ("категория", own["category"], line.category or "other"),
-            ("обязательство", own["creditor_id"], line.creditor_id),
-            ("поставщик", own["supplier"], line.supplier or own["supplier"])) if (was or None) != (now or None)]
+        # Точный повтор — это совпадение с ИСХОДНОЙ строкой: привязку и категорию потом законно меняют другие ручки.
+        born = _as_created(conn, new_id, own)
+        differs = [f"{what} {own[k] or 'нет'}, а передано {sent or 'нет'}" for what, k, sent in (
+            ("категория", "category", line.category or "other"),
+            ("обязательство", "creditor_id", line.creditor_id),
+            ("поставщик", "supplier", line.supplier or own["supplier"]))
+            if (sent or None) not in (own[k] or None, born[k] or None)]
         if differs:
             _refuse(409, "already_allocated_differently", f"Строка {n}: уже заведена расходом {new_id}, но отличается: "
                     + "; ".join(differs) + ". Повтор её не меняет — правь сам расход")

@@ -98,18 +98,27 @@ def build(conn, order_id: Optional[str] = None, detail: bool = False) -> dict:
         spend(oid, e["amount"], how, e["title"], source="expense", id=e["id"], date=e["expense_date"],
               payee=mname.get(e["master_id"]) or e["supplier"], creditor_id=e["creditor_id"],
               extra_id=e["extra_id"])
-    # Оплата, отмеченная на самом обязательстве, — инвариант _plan_fact, но гасят её только расходы,
-    # которые сами посчитаны выше: none/offset денег не двигали и оплату не описывают.
-    for c in conn.execute("""
-            SELECT c.* FROM creditors c WHERE COALESCE(c.paid, 0) > 0 AND c.order_id IS NOT NULL
-               AND NOT EXISTS (SELECT 1 FROM expenses e WHERE e.order_id = c.order_id
-                   AND COALESCE(e.settled_by, 'cash') NOT IN ('none', 'offset') AND (
-                     e.creditor_id = c.id
-                  OR (e.finance_tx_id  IS NOT NULL AND e.finance_tx_id  = c.finance_tx_id)
-                  OR (e.zenmoney_tx_id IS NOT NULL AND e.zenmoney_tx_id = c.zenmoney_tx_id)))"""):
-        if c["order_id"] in active and c["order_id"] not in transit:
-            spend(c["order_id"], c["paid"], "cash", c["description"] or c["name"], source="creditor_paid",
-                  id=c["id"], date=(c["updated_at"] or "")[:10], payee=c["name"], creditor_id=c["id"], extra_id=None)
+    # Оплата, отмеченная на самом обязательстве: остаток плана уменьшается на max(paid, расходы), поэтому и
+    # здесь к посчитанным выше расходам добавляется только превышение paid над ними. none/offset денег не
+    # двигали и оплату не описывают. Расход — кошелёк: одну и ту же сумму двум обязательствам не засчитывает.
+    paid_rows = [c for c in conn.execute(
+        "SELECT * FROM creditors WHERE COALESCE(paid, 0) > 0 AND order_id IS NOT NULL ORDER BY id")
+        if c["order_id"] in active and c["order_id"] not in transit]
+    wallet: dict = {}                     # заказ → [расход, свободный остаток]
+    for e in exps.values():
+        if e["order_id"] in active and (e["settled_by"] or "cash") not in ("none", "offset"):
+            wallet.setdefault(e["order_id"], []).append([e, e["amount"] or 0])
+    over = {c["id"]: c["paid"] for c in paid_rows}
+    for same in (lambda e, c: e["creditor_id"] == c["id"],      # явная связь сильнее общей операции
+                 lambda e, c: any(e[k] and e[k] == c[k] for k in ("finance_tx_id", "zenmoney_tx_id"))):
+        for c in paid_rows:
+            for w in wallet.get(c["order_id"], []):
+                if same(w[0], c):
+                    part = min(w[1], over[c["id"]])
+                    w[1], over[c["id"]] = _r(w[1] - part), _r(over[c["id"]] - part)
+    for c in paid_rows:
+        spend(c["order_id"], over[c["id"]], "cash", c["description"] or c["name"], source="creditor_paid",
+              id=c["id"], date=(c["updated_at"] or "")[:10], payee=c["name"], creditor_id=c["id"], extra_id=None)
     # Выплаты проводкой лицевого счёта (лента уже дедуплицирована против расходов). Если работу
     # этого же заказа закрыли «авансом», деньги уже посчитаны строкой расхода — берём излишек.
     for mid, es in entries.items():
