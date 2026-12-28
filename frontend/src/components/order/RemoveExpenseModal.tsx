@@ -45,6 +45,8 @@ export function RemoveExpenseModal({ orderId, expense: e, deleting, error, onDel
             : hasTx(e) ? <>Себестоимость станет меньше на {fmtMoney(e.amount)}. Операция из выписки снова появится в «Разноске», если больше нигде не разнесена.</>
             : returnable ? <>
                 <div><b style={{ fontWeight: 600 }}>Работу сделали, а денег не платили.</b> Верни в неоплаченные: расход останется в заказе, прибыль не изменится.</div>
+                {!e.creditor_id && <div style={{ marginTop: 8, paddingLeft: 10, borderLeft: "2px solid #E8592A" }}>
+                  <b style={{ fontWeight: 600 }}>Если работы нет в смете,</b> долг в «Мы должны» не появится. Заведи начисление в карточке подрядчика.</div>}
                 <div style={{ marginTop: 8 }}><b style={{ fontWeight: 600 }}>Расхода не было вообще.</b> Удали совсем: себестоимость станет меньше на {fmtMoney(e.amount)}.</div>
               </>
             : <>Удалится только эта строка. Себестоимость станет меньше на {fmtMoney(e.amount)}.</>}
