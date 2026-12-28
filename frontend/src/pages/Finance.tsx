@@ -77,9 +77,9 @@ function LinkCreditorModal({ tx, creditorByFinTx, onClose }: {
   });
 
   const link = useMutation({
-    mutationFn: ({ creditorId, unlink, amount }: { creditorId: string; unlink?: boolean; amount?: number }) => unlink
+    mutationFn: ({ creditorId, unlink, amount, same }: { creditorId: string; unlink?: boolean; amount?: number; same?: boolean }) => unlink
       ? financeApi.unlinkCreditorTx(creditorId, "bank", String(tx.id))
-      : financeApi.linkCreditorTx(creditorId, "bank", String(tx.id), amount),
+      : financeApi.linkCreditorTx(creditorId, "bank", String(tx.id), amount, same),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["creditors-all"] }); qc.invalidateQueries({ queryKey: ["alloc-map"] }); onClose(); },
   });
 
@@ -108,7 +108,7 @@ function LinkCreditorModal({ tx, creditorByFinTx, onClose }: {
         </div>
 
         {link.isError && <LinkAmount key={link.submittedAt} error={link.error} pending={link.isPending}
-          onAmount={amount => link.mutate({ ...link.variables!, amount })} />}
+          onRetry={more => link.mutate({ ...link.variables!, ...more })} />}
         {/* Already linked */}
         {currentCreditor && (
           <div style={{ padding: "8px 20px", background: "#F2FDF5", borderBottom: "1px solid #D0EDD8", display: "flex", justifyContent: "space-between", alignItems: "center" }}>

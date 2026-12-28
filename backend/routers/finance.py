@@ -1669,6 +1669,7 @@ class LinkTxIn(BaseModel):
     source: Literal["bank", "zen"]
     tx_id: str
     amount: Optional[float] = None   # какая часть операции; None — вся ещё свободная сумма
+    same_payment: Optional[bool] = None   # «Оплачено» уже отмечено руками: та же это оплата или новая
 
 
 class UnlinkTxIn(BaseModel):
@@ -1690,7 +1691,7 @@ def link_creditor_tx(creditor_id: str, body: LinkTxIn):
     conn = get_production()
     try:
         conn.execute("BEGIN IMMEDIATE")
-        status = creditor_payments.link(conn, creditor_id, body.source, body.tx_id, body.amount)
+        status = creditor_payments.link(conn, creditor_id, body.source, body.tx_id, body.amount, body.same_payment)
         conn.commit()
         return _creditor_answer(conn, creditor_id, status)
     finally:
@@ -1857,7 +1858,7 @@ def _mark_by_hand(conn, t: dict) -> None:
 
     Месяц — из текста («Аренда мастерской — 2026-11»), нет — из даты проводки. Проводка вне
     заказов и обязательств: названо имя шаблона либо совпала сумма и главное слово имени («аренда
-    за ноябрь»). Набралось меньше суммы шаблона («доплата 500») — месяц не начислен.
+    за ноябрь»). Сумма меньше шаблона — месяц всё равно внесён (так договорились); не месяц только «доплата».
     Запись, а не вывод на лету: сменят сумму или мастера шаблона — старый месяц не задвоится."""
     import re as _re
     # Проводку удалили — месяц снова свободен
@@ -1873,15 +1874,16 @@ def _mark_by_hand(conn, t: dict) -> None:
                           (t["master_id"],)):
         note = (r["note"] or "").casefold()
         same_sum = abs((r["amount"] or 0) - (t["amount"] or 0)) < 0.01
+        if "доплат" in note:
+            continue
         if not ((name and name in note) or (same_sum and any(s in note for s in stems))):
             continue
         named = _re.search(r"\b\d{4}-(?:0[1-9]|1[0-2])\b", note)
         was = found.get(period := named.group(0) if named else (r["happened_at"] or "")[:7], (0, None))
         found[period] = (round(was[0] + (r["amount"] or 0), 2), r["id"])
     for period, (amount, lid) in found.items():
-        if amount >= (t["amount"] or 0) - 0.01:
-            conn.execute("""INSERT OR IGNORE INTO fixed_accrual_marks (fixed_id, period, kind, amount, ledger_id)
-                            VALUES (?, ?, 'manual', ?, ?)""", (t["id"], period, amount, lid))
+        conn.execute("""INSERT OR IGNORE INTO fixed_accrual_marks (fixed_id, period, kind, amount, ledger_id)
+                        VALUES (?, ?, 'manual', ?, ?)""", (t["id"], period, amount, lid))
 
 
 def _accrue_fixed(conn, upto: Optional[str] = None) -> int:

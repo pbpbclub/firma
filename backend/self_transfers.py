@@ -164,6 +164,7 @@ def referenced_ids(conn) -> set:
     ids = set()
     for sql in ("SELECT zenmoney_tx_id FROM expenses WHERE zenmoney_tx_id IS NOT NULL",
                 "SELECT zenmoney_tx_id FROM creditors WHERE zenmoney_tx_id IS NOT NULL",
+                "SELECT tx_id FROM creditor_payments WHERE source = 'zen'",
                 "SELECT zenmoney_tx_id FROM accountable_ops WHERE zenmoney_tx_id IS NOT NULL",
                 "SELECT zenmoney_tx_id FROM payments WHERE zenmoney_tx_id IS NOT NULL",
                 "SELECT zenmoney_tx_id FROM master_ledger WHERE zenmoney_tx_id IS NOT NULL",

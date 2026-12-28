@@ -2826,8 +2826,11 @@ def _insert_expense(conn, oid: str, body: ExpenseIn, matched_by: str = "order-ca
     """Единственная точка «завести расход по заказу»: карточка заказа и машинное
     время агентов (routers/machine_usage.py) идут через неё, чтобы автопривязка
     обязательства, касса и аудит не разъезжались между дверями. Без commit."""
+    from creditor_payments import refuse_beside_direct
     _validate_expense(body)
     _reject_machine_expense(body, conn, oid)
+    creditor_id = _autolink_creditor(conn, oid, body)
+    refuse_beside_direct(conn, creditor_id, body.finance_tx_id, body.zenmoney_tx_id)
     eid = str(uuid4())
     conn.execute(
         """INSERT INTO expenses (id, order_id, title, amount, category, supplier, master_id,
@@ -2836,7 +2839,7 @@ def _insert_expense(conn, oid: str, body: ExpenseIn, matched_by: str = "order-ca
                                  match_status, matched_by, created_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, COALESCE(?, date('now')), 'manual', ?, ?, ?, ?, ?, ?, ?, 'manual', ?, datetime('now'))""",
         (eid, oid, body.title.strip(), body.amount, body.category, body.supplier, body.master_id,
-         body.expense_date, _autolink_creditor(conn, oid, body), body.finance_tx_id, body.zenmoney_tx_id,
+         body.expense_date, creditor_id, body.finance_tx_id, body.zenmoney_tx_id,
          body.payment_source, body.accountable_person_id if body.payment_source == "accountable" else None,
          _check_extra(conn, oid, body.extra_id), body.settled_by, matched_by)
     )
@@ -2866,7 +2869,7 @@ def update_expense(order_id: str, expense_id: str, body: ExpenseIn):
     Форма ссылку на операцию не шлёт, и раньше правка названия стирала её: списание
     возвращалось в «Разноску», а трата задваивалась (28.12.2026). Отвязать от банка —
     явно: `finance_tx_id: null` / `zenmoney_tx_id: null`."""
-    from creditor_payments import adopt_legacy, expense_edited
+    from creditor_payments import adopt_legacy, expense_edited, refuse_beside_direct
     conn = get_production()
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -2884,6 +2887,9 @@ def update_expense(order_id: str, expense_id: str, body: ExpenseIn):
         _validate_expense(body)
         # Сохранённую ссылку на доп не перепроверяем — только присланную.
         extra_id = _check_extra(conn, r["order_id"], body.extra_id) if body.extra_id != r["extra_id"] else r["extra_id"]
+        creditor_id = None if drop_creditor else _autolink_creditor(conn, r["order_id"], body)
+        if creditor_id != r["creditor_id"]:
+            refuse_beside_direct(conn, creditor_id, body.finance_tx_id, body.zenmoney_tx_id)
         conn.execute(
             """UPDATE expenses SET title = ?, amount = ?, category = ?, supplier = ?, master_id = ?,
                       expense_date = COALESCE(?, expense_date), creditor_id = ?,
@@ -2891,7 +2897,7 @@ def update_expense(order_id: str, expense_id: str, body: ExpenseIn):
                       payment_source = ?, accountable_person_id = ?, extra_id = ?, settled_by = ?
                WHERE id = ?""",
             (body.title.strip(), body.amount, body.category, body.supplier, body.master_id,
-             body.expense_date, None if drop_creditor else _autolink_creditor(conn, r["order_id"], body),
+             body.expense_date, creditor_id,
              body.finance_tx_id, body.zenmoney_tx_id,
              body.payment_source, body.accountable_person_id if body.payment_source == "accountable" else None,
              extra_id, body.settled_by, expense_id)

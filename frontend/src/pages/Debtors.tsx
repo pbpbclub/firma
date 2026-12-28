@@ -329,7 +329,7 @@ function PayCreditorModal({ item, onClose }: { item: any; onClose: () => void })
               <Check size={12} /> Закрыть долг
             </button>
             <button type="button"
-              onClick={() => update.mutate({ paid: parseFloat(paid) || 0, total: parseFloat(total) || 0, description: desc || undefined, due_date: dueDate || undefined })}
+              onClick={() => update.mutate({ ...((parseFloat(paid) || 0) !== (item.paid || 0) ? { paid: parseFloat(paid) || 0 } : {}), total: parseFloat(total) || 0, description: desc || undefined, due_date: dueDate || undefined })}
               style={{ padding: "7px 16px", border: "none", background: "#E8592A", color: "#fff", fontSize: 12, cursor: "pointer", fontWeight: 600 }}
             >
               Сохранить
@@ -884,9 +884,9 @@ function LinkTxModal({ creditor, onClose }: { creditor: any; onClose: () => void
   });
 
   const link = useMutation({
-    mutationFn: ({ txId, unlink, amount }: { txId: string; unlink?: boolean; amount?: number }) => {
+    mutationFn: ({ txId, unlink, amount, same }: { txId: string; unlink?: boolean; amount?: number; same?: boolean }) => {
       const source = tab === "finance" ? "bank" : "zen";
-      return unlink ? financeApi.unlinkCreditorTx(creditor.id, source, txId) : financeApi.linkCreditorTx(creditor.id, source, txId, amount);
+      return unlink ? financeApi.unlinkCreditorTx(creditor.id, source, txId) : financeApi.linkCreditorTx(creditor.id, source, txId, amount, same);
     },
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["creditors"] }); qc.invalidateQueries({ queryKey: ["fixed-obligations"] }); onClose(); },
   });
@@ -931,7 +931,7 @@ function LinkTxModal({ creditor, onClose }: { creditor: any; onClose: () => void
 
         {/* Already linked */}
         {link.isError && <LinkAmount key={link.submittedAt} error={link.error} pending={link.isPending}
-          onAmount={amount => link.mutate({ ...link.variables!, amount })} />}
+          onRetry={more => link.mutate({ ...link.variables!, ...more })} />}
         {linked.map((t: any) => (
           <div key={t.tx_id} style={{ padding: "8px 20px", background: "#F2FDF5", borderBottom: "1px solid #D0EDD8", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <div style={{ fontSize: 11, color: "#4A7C59" }}>

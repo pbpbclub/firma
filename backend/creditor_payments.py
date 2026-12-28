@@ -185,8 +185,11 @@ def expense_split(conn, expense_id: str, parts: list[tuple[str, float]]) -> None
     _release_tx(conn, p["creditor_id"], p["source"], p["tx_id"])
 
 
-def link(conn, cid: str, source: str, tx_id: str, amount: float | None = None) -> str:
-    """Оплатить обязательство операцией: paid ПРИБАВЛЯЕТСЯ. Повтор — already_linked."""
+def link(conn, cid: str, source: str, tx_id: str, amount: float | None = None,
+         same_payment: bool | None = None) -> str:
+    """Оплатить обязательство операцией: paid ПРИБАВЛЯЕТСЯ. Повтор — already_linked.
+
+    same_payment=True — операция и есть оплата, уже отмеченная руками: запоминается связь, paid прежний."""
     from routers.expenses import _allocated_ids
     col, tx_id = COL[source], str(tx_id)
     cred = _creditor(conn, cid)
@@ -220,11 +223,28 @@ def link(conn, cid: str, source: str, tx_id: str, amount: float | None = None) -
             raise HTTPException(409, "Операция уже целиком ушла на другое обязательство — сначала отвяжи её там")
     # Факт заказа не берёт creditors.paid, если обязательство покрыто расходом: оплата мимо
     # «Разноски» рядом с таким расходом выпала бы из себестоимости.
-    if conn.execute("""SELECT 1 FROM expenses WHERE creditor_id = :c OR (order_id = :o AND (
+    if conn.execute("""SELECT 1 FROM expenses WHERE creditor_id = :c OR (order_id IS :o AND (
                            CAST(finance_tx_id AS TEXT) = :f OR CAST(zenmoney_tx_id AS TEXT) = :z))""",
                     {"c": cid, "o": cred["order_id"], "f": str(cred["finance_tx_id"] or "") or None,
                      "z": str(cred["zenmoney_tx_id"] or "") or None}).fetchone():
+        past = paid_past_expenses(conn, cid)
+        if past > _EPS:
+            # «Разноска» здесь тоже откажет — сразу назвать выход, а не послать по кругу
+            raise HTTPException(409, f"На обязательстве есть и расходы, и {past:g} ₽ оплаты без расхода. Верни «Оплачено» "
+                                     f"к сумме расходов, внеси {past:g} ₽ расходом по этому обязательству, "
+                                     "а операцию разнеси через «Разноску»")
         raise HTTPException(409, "Обязательство уже оплачивают расходами — разнеси операцию через «Разноску»")
+    by_hand = 0 if cred["finance_tx_id"] or cred["zenmoney_tx_id"] else _legacy_part(conn, cred)
+    if by_hand > _EPS and same_payment is None:
+        raise HTTPException(409, {"code": "paid_by_hand", "paid": by_hand,
+                                  "message": f"По обязательству уже отмечено руками {by_hand:g} ₽ — это та же оплата или новая?"})
+    if by_hand > _EPS and same_payment:
+        amount = min(by_hand, free)
+        record(conn, cid, source, tx_id, amount)
+        conn.execute(f"UPDATE creditors SET {col} = COALESCE({col}, ?) WHERE id = ?", (tx_id, cid))
+        audit(conn, "creditor", cid, "link", f"Обязательство «{cred['name']}»: отмеченная оплата {amount:g} ₽ — это операция банка",
+              before_row=cred)
+        return "linked"
     rest = max(round((cred["total"] or 0) - (cred["paid"] or 0), 2), 0)
     if amount is None and free > rest + _EPS:
         # Молча положить всё — переплата, молча обрезать — остаток операции потеряется. Решает человек.
@@ -277,6 +297,20 @@ def paid_past_expenses(conn, cid: str) -> float:
     paid = conn.execute("SELECT paid FROM creditors WHERE id = ?", (cid,)).fetchone()[0] or 0
     spent = conn.execute("SELECT COALESCE(SUM(amount), 0) FROM expenses WHERE creditor_id = ?", (cid,)).fetchone()[0]
     return max(round(paid - spent, 2), 0)
+
+
+def refuse_beside_direct(conn, cid: str | None, finance_tx_id=None, zenmoney_tx_id=None) -> None:
+    """Расход вешают на обязательство, оплаченное прямой привязкой ДРУГОЙ операции: факт перестал бы
+    видеть ту оплату. Отметку руками не считаем: расход к ней — обычно тот же платёж."""
+    if not cid:
+        return
+    own = {("bank", str(finance_tx_id or "")), ("zen", str(zenmoney_tx_id or ""))}
+    direct = sum(p["amount"] for p in conn.execute(
+        "SELECT source, tx_id, amount FROM creditor_payments WHERE creditor_id = ? AND expense_id IS NULL", (cid,))
+        if (p["source"], p["tx_id"]) not in own)
+    if direct > _EPS:
+        raise HTTPException(409, f"Обязательство уже оплачено операцией на {direct:g} ₽ без расхода — с расходом она выпадет "
+                                 "из себестоимости. Внеси расход без обязательства либо сначала отвяжи ту операцию")
 
 
 def linked_txs(conn) -> dict[str, list[dict]]:

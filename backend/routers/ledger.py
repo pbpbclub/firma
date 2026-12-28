@@ -520,6 +520,8 @@ def _settle_on_order(conn, *, master: dict, order_id: str, amount: float, settle
             raise HTTPException(status_code=404, detail="Обязательство не найдено")
         if c["order_id"] != oid:
             raise HTTPException(status_code=400, detail="Обязательство принадлежит другому заказу")
+        from creditor_payments import refuse_beside_direct
+        refuse_beside_direct(conn, creditor_id)
         cred_desc = c["description"] or c["name"]
         if not cat and c["line_type"] in EXPENSE_CATEGORIES:
             cat = c["line_type"]

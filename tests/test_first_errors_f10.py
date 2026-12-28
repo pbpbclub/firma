@@ -438,3 +438,61 @@ def test_order_is_not_deleted_when_payouts_are_unreadable(c, monkeypatch):
     monkeypatch.setattr(orders, "get_zenmoney", broken)
     refused(503, orders.delete_order, "o1")
     assert one(c, "SELECT COUNT(*) FROM orders WHERE id='o1'") == 1
+
+
+# ── Второе ревью ─────────────────────────────────────────────────────────────
+
+def test_payment_marked_by_hand_is_not_doubled_by_its_operation(bank):
+    """Оплату отметили руками, потом нашли операцию: та же ли это оплата — говорит человек."""
+    cred(bank, "c1", "Пётр", 40000, paid=15000)
+    assert refused(409, link, "c1", 77)["code"] == "paid_by_hand"
+    assert state(bank) == (15000, "open", None)
+    assert link("c1", 77, same_payment=True)["paid"] == 15000
+    assert link("c1", 78)["paid"] == 40000                                # рука уже опознана — больше не спрашиваем
+    assert unlink("c1", 77)["paid"] == 25000
+
+
+def test_operation_beside_hand_payment_adds_when_it_is_another_one(bank):
+    cred(bank, "c1", "Пётр", 40000, paid=15000)
+    assert link("c1", 78, same_payment=False)["paid"] == 40000
+
+
+def test_no_expense_door_hides_direct_payment(bank):
+    from routers.ledger import _settle_on_order
+    from routers.orders import ExpenseIn, add_expense, update_expense
+    cred(bank, "c1", "Пётр", 40000)
+    link("c1", 77)
+    new = dict(title="Работа", amount=25000, category="work", master_id="m1")
+    refused(409, add_expense, "o1", ExpenseIn(**new, creditor_id="c1"))
+    eid = add_expense("o1", ExpenseIn(**new))["id"]
+    refused(409, update_expense, "o1", eid, ExpenseIn(**new, creditor_id="c1"))
+    refused(409, _settle_on_order, bank, order_id="o1", master=dict(id="m1", name="Пётр"), amount=25000,
+            settled_by="cash", creditor_id="c1")
+    assert fact(bank) == 40000
+
+
+def test_expense_of_the_same_operation_or_hand_payment_is_allowed(bank):
+    """Расход той же операцией и расход к отметке руками — тот же платёж, а не второй."""
+    from routers.orders import ExpenseIn, add_expense
+    cred(bank, "c1", "Пётр", 15000)
+    link("c1", 77)
+    add_expense("o1", ExpenseIn(title="Работа", amount=15000, category="work", master_id="m1", finance_tx_id="77"))
+    cred(bank, "c2", "Пётр", 5000, paid=5000)
+    add_expense("o1", ExpenseIn(title="Работа", amount=5000, category="work", master_id="m1", creditor_id="c2"))
+    assert fact(bank) == 20000
+
+
+def test_month_named_by_hand_with_smaller_sum_is_not_accrued_again(c, december):
+    from routers.finance import accrue_fixed_obligations, list_fixed_obligations
+    fixed(c)
+    by_hand(c, "l1", "2026-10-21", "Аренда мастерской — 2026-10", 3500)
+    accrue_fixed_obligations()
+    assert "2026-10" not in periods(c)
+    assert list_fixed_obligations("2026-10")["items"][0]["accrued_by_hand"] == 3500
+
+
+def test_second_operation_is_known_to_report_and_self_transfers(bank):
+    import self_transfers
+    cred(bank, "c1", "Пётр", 40000)
+    ins(bank, "creditor_payments", id="p1", creditor_id="c1", source="zen", tx_id="z-2", amount=100)
+    assert "z-2" in self_transfers.referenced_ids(bank)

@@ -254,7 +254,9 @@ def _unallocated_bank(conn, lo: str, hi: str) -> Optional[dict]:
         "SELECT bank_tx_id FROM payments WHERE bank_tx_id IS NOT NULL AND order_id IS NOT NULL "
         "UNION SELECT finance_tx_id FROM expenses WHERE finance_tx_id IS NOT NULL AND order_id IS NOT NULL "
         "UNION SELECT finance_tx_id FROM creditors WHERE finance_tx_id IS NOT NULL AND order_id IS NOT NULL "
-        "AND COALESCE(paid,0) > 0")}
+        "AND COALESCE(paid,0) > 0 "
+        "UNION SELECT p.tx_id FROM creditor_payments p JOIN creditors c ON c.id = p.creditor_id "
+        "WHERE p.source = 'bank' AND c.order_id IS NOT NULL")}
     fin = None
     try:
         # sqlite открывает файл лениво: недоступность базы видна и на connect, и на запросе

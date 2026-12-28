@@ -53,6 +53,10 @@ def main():
     used_zen = {str(r[0]) for t in ("expenses", "creditors", "master_ledger", "accountable_ops") for r in p.execute(f"SELECT zenmoney_tx_id FROM {t} WHERE zenmoney_tx_id IS NOT NULL")}
     used_zen |= {str(r[0]) for r in p.execute("SELECT zenmoney_tx_id FROM payments WHERE zenmoney_tx_id IS NOT NULL")}
     used_zen |= {str(r[0]) for r in z.execute("SELECT zm_tx_id FROM zm_links")}
+    # Вторые оплаты обязательств; таблицы нет до первого запуска новой версии
+    if p.execute("SELECT 1 FROM sqlite_master WHERE name = 'creditor_payments'").fetchone():
+        for src, tx in p.execute("SELECT source, tx_id FROM creditor_payments"):
+            (used_bank if src == "bank" else used_zen).add(str(tx))
     bank = [dict(r) for r in f.execute("SELECT id, date, direction, counterparty, amount FROM transactions WHERE date >= ?", (args.date_from,))]
     zen = [dict(r) for r in z.execute("SELECT id, date, payee, income, outcome FROM zm_transactions WHERE deleted = 0 AND date >= ?", (args.date_from,))]
     rules = [dict(r) for r in p.execute("SELECT pattern, match_type, entity_name, display_name FROM payee_rules")]

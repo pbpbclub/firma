@@ -372,9 +372,9 @@ function LinkZenModal({ tx, creditorByZenTx, onClose }: {
   });
 
   const link = useMutation({
-    mutationFn: ({ creditorId, unlink, amount }: { creditorId: string; unlink?: boolean; amount?: number }) => unlink
+    mutationFn: ({ creditorId, unlink, amount, same }: { creditorId: string; unlink?: boolean; amount?: number; same?: boolean }) => unlink
       ? financeApi.unlinkCreditorTx(creditorId, "zen", String(tx.id))
-      : financeApi.linkCreditorTx(creditorId, "zen", String(tx.id), amount),
+      : financeApi.linkCreditorTx(creditorId, "zen", String(tx.id), amount, same),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["creditors-all"] }); qc.invalidateQueries({ queryKey: ["alloc-map"] }); onClose(); },
   });
 
@@ -395,7 +395,7 @@ function LinkZenModal({ tx, creditorByZenTx, onClose }: {
           <div style={{ fontSize: 11, color: "#A89070", marginTop: 2 }}>{tx.date} · −{fmtAmt(tx.outcome)}</div>
         </div>
         {link.isError && <LinkAmount key={link.submittedAt} error={link.error} pending={link.isPending}
-          onAmount={amount => link.mutate({ ...link.variables!, amount })} />}
+          onRetry={more => link.mutate({ ...link.variables!, ...more })} />}
         {currentCreditor && (
           <div style={{ padding: "8px 20px", background: "#F2FDF5", borderBottom: "1px solid #D0EDD8", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <div style={{ fontSize: 11, color: "#4A7C59" }}><LinkSimple size={11} style={{ marginRight: 4 }} />Привязано: <strong>{currentCreditor.name}</strong></div>
