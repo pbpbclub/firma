@@ -2308,6 +2308,11 @@ def order_timeline(order_id: str, limit: int = Query(50, le=200)):
                   WHERE a.entity_type = 'closing_doc' AND a.entity_id IN
                         (SELECT doc_id FROM closing_doc_links WHERE order_id = :oid)
                  UNION ALL
+                 SELECT a.id, a.created_at, a.action, a.entity_type, a.summary, 0
+                   FROM audit_log a
+                  WHERE a.entity_type = 'handover' AND a.entity_id IN
+                        (SELECT id FROM handover_events WHERE order_id = :oid)
+                 UNION ALL
                  SELECT a.id, a.created_at, a.action, a.entity_type, a.summary, 1
                    FROM audit_log a
                   WHERE a.action = 'delete'

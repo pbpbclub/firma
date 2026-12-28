@@ -838,6 +838,18 @@ true` — UI честно говорит «парного движения не 
   `/opt/warren-agent/workspace/work/upd-private`). Путь клиент не выбирает; SHA256 до и после, без перезаписи, по
   ссылкам не ходим (пишет root), файл 0600 на владельца каталога; каталога нет — 409 `export_dir_missing`.
 
+### 📦 Подтверждённая сдача заказа — событие для YOS (28.12.2026, решение Юры через Баффета)
+
+`routers/handovers.py` (`/api/handovers`), таблица `handover_events`. Читает её `/opt/ai-os/tools/handover_watch.py` (`mode=ro`,
+раз в 5 минут) → одно поручение Уоррену на пару `order_id`+`stage_key` (черновик УПД/акта). 🔒 Поля менять только вместе с приёмником.
+- 🔒 Событие рождает только `POST` (дата, `confirm_source` signed_act|customer_message|yura|accountant|other, непустой `confirm_ref`).
+  Оплата, статус (в т.ч. completed) и `settled_at` его не создают — не подключать. Сдачи до 28.12.2026 и в будущем — 400.
+- `stage_key='order'` — заказ целиком, иначе ключ этапа + `stage_title`. Живое событие на пару одно (уникальный индекс), повтор —
+  прежнее с `created:false, differs`. 409: `order_cancelled`, `order_already_handed_over`, `similar_stage`.
+- Строку не удаляют и не правят (триггеры), только `POST /{id}/revoke`. Уже ушедшее поручение отзыв не отменяет, новое событие
+  по тому же этапу приёмник второй раз не доставит. Учётке роли `agent` запись закрыта. Кнопки в интерфейсе нет.
+- MCP: `order_handovers`, `confirm_order_handover`, `revoke_order_handover`. Тесты — `tests/test_handovers*.py` (в т.ч. с приёмником YOS).
+
 ### 🖊 Журнал: прежнее значение и «по чьей просьбе» (23.12.2026, права бухгалтера, этап 2)
 
 - Правка общего расхода (`PATCH /general-expenses`), клиента, подрядчика (и его вики-полей) и поставщика
