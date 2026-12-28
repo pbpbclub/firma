@@ -94,6 +94,8 @@ function Row({ title, sub, plan, paid, rest, children, total }: {
 /** Принято, но не оплачено (settled_by='none'): в себестоимости есть, в «Оплачено» не идёт. */
 const owedOf = (o: any): number => o.settled?.none || 0;
 const Owed = ({ sum }: { sum: number }) => <span style={{ color: "#8B3A3A", whiteSpace: "nowrap" }}>не оплачено {fmtMoney(sum)}</span>;
+/** То же в узкой колонке «Осталось»: сумма, под ней подпись. */
+const OwedCell = ({ sum }: { sum: number }) => <span style={{ color: "#8B3A3A" }}>{fmtMoney(sum)}<span style={{ display: "block", fontSize: 11, fontWeight: 400, fontFamily: "inherit" }}>не оплачено</span></span>;
 const DASH = <span style={{ color: "#C8C0B0" }}>—</span>;
 
 export function ActiveEstimate({ order, estimates, obligations, expenses, act, onLink, onExpense, onNewSet, creating, setActions, error }: {
@@ -120,11 +122,11 @@ export function ActiveEstimate({ order, estimates, obligations, expenses, act, o
   const approved = active?.status === "approved";
   const at = estimates.findIndex(s => s.id === activeId) + 1;
 
-  const rest = (o: any) => owedOf(o) > 0 && !(o.rest > 0) ? <Owed sum={owedOf(o)} /> : ["open", "partial"].includes(o.status)
+  const rest = (o: any) => owedOf(o) > 0 && !(o.rest > 0) ? <OwedCell sum={owedOf(o)} /> : ["open", "partial"].includes(o.status)
     ? (o.rest > 0 ? fmtMoney(o.rest) : <span style={{ color: "#4A7C59" }}>оплачено</span>)
     : o.paid > 0 && o.paid + 1 >= o.planned_amount || o.closed_reason === "paid_in_full"
       ? <span style={{ color: "#4A7C59" }}>оплачено</span>
-      : <span style={{ color: "#6B6355", fontWeight: 400 }}>закрыто</span>;
+      : <span style={{ color: "#6B6355", fontWeight: 400 }}>{o.closed_reason === "recognized" ? "принято" : "закрыто"}</span>;
   const lineRow = (o: any) => {
     const mine = of(o.creditor_id);
     const actual = (o.actual_executors || []).join(", ");
@@ -199,7 +201,7 @@ export function ActiveEstimate({ order, estimates, obligations, expenses, act, o
       {inside > 1 && <Row title="Без получателя" sub="внутренние работы и позиции одной суммой" plan={fmtMoney(inside)} paid={DASH} rest={DASH} />}
       {lines.length > 0 && <Row total title="Итого по смете" sub={owed > 0 ? <>принято, <Owed sum={owed} /></> : undefined} plan={fmtMoney(sum("planned_amount") + Math.max(0, inside))} paid={fmtMoney(sum("paid") - owed)} rest={fmtMoney(sum("rest"))} />}
       {loose.length > 0 && (
-        <Row title="Без строки сметы" sub={loose.length === 1 ? loose[0].title : `расходов: ${loose.length}. Входят в «Потрачено» сверх строк сметы`} plan={DASH} paid={fmtMoney(looseSum)} rest={looseOwed > 0 ? <Owed sum={looseOwed} /> : ""}>
+        <Row title="Без строки сметы" sub={loose.length === 1 ? loose[0].title : `расходов: ${loose.length}. Входят в «Потрачено» сверх строк сметы`} plan={DASH} paid={fmtMoney(looseSum)} rest={looseOwed > 0 ? <OwedCell sum={looseOwed} /> : ""}>
           {loose.map(e => <ExpenseLine key={e.id} e={e} act={canLink && !pastIds.has(e.creditor_id) ? { ...act, link: onLink } : act} />)}
         </Row>
       )}
