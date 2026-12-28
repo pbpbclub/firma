@@ -167,8 +167,13 @@ export const financeApi = {
     api.get("/finance/creditors", { params: { ...(status ? { status } : {}), ...(opts?.include_unstarted ? { include_unstarted: 1 } : {}) } }).then((r) => r.data),
   createCreditor: (data: { name: string; total: number; paid?: number; description?: string; order_id?: string; due_date?: string }) =>
     api.post("/finance/creditors", data).then((r) => r.data),
-  updateCreditor: (id: string, data: { paid?: number; total?: number; description?: string; status?: string; due_date?: string; finance_tx_id?: string | null; zenmoney_tx_id?: string | null }) =>
+  updateCreditor: (id: string, data: { paid?: number; total?: number; description?: string; status?: string; due_date?: string }) =>
     api.patch(`/finance/creditors/${id}`, data).then((r) => r.data),
+  // Оплату операцией считает сервер: экран называет операцию, а не сумму
+  linkCreditorTx: (id: string, source: "bank" | "zen", tx_id: string) =>
+    api.post(`/finance/creditors/${id}/link-tx`, { source, tx_id }).then((r) => r.data),
+  unlinkCreditorTx: (id: string, source: "bank" | "zen", tx_id: string) =>
+    api.post(`/finance/creditors/${id}/unlink-tx`, { source, tx_id }).then((r) => r.data),
   deleteCreditor: (id: string) =>
     api.delete(`/finance/creditors/${id}`).then((r) => r.data),
   // Закрыть обязательства заказов в терминале: завершённых / отменённых / архивных

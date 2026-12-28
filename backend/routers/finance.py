@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from auth import get_current_user
 from pydantic import BaseModel
-from typing import Optional, List
+from typing import Literal, Optional, List
 from audit import audit
 from db import get_finance, get_production, get_analytics, get_zenmoney
 from datetime import datetime, timezone
@@ -1250,8 +1250,11 @@ def get_creditors(status: Optional[str] = None, include_unstarted: bool = False)
         accrued = ledger_accruals(conn, ids)
         bound = creditor_masters(conn, ids)
         snz = _active_snoozes(conn, "creditor")
+        from creditor_payments import linked_txs
+        txs = linked_txs(conn)
         for r in rows:
             c = cov.get(r["id"], {})
+            r["linked_txs"] = txs.get(r["id"], [])
             r["fact_exact"] = round(max(r["paid"] or 0, c.get("covered_exact", 0.0)), 2)
             r["fact_by_name"] = round(c.get("covered_by_name", 0.0), 2)
             r["fact_ledger"] = round(c.get("covered_ledger", 0.0), 2)
@@ -1662,22 +1665,90 @@ def create_creditor(body: CreditorIn):
         conn.close()
 
 
-@router.patch("/creditors/{creditor_id}")
-def update_creditor(creditor_id: str, body: CreditorPatch):
+class LinkTxIn(BaseModel):
+    source: Literal["bank", "zen"]
+    tx_id: str
+    amount: Optional[float] = None   # какая часть операции; None — вся ещё свободная сумма
+
+
+class UnlinkTxIn(BaseModel):
+    source: Literal["bank", "zen"]
+    tx_id: str
+
+
+def _creditor_answer(conn, creditor_id: str, status: str) -> dict:
+    from creditor_payments import linked_txs
+    row = dict(conn.execute("SELECT * FROM creditors WHERE id = ?", (creditor_id,)).fetchone())
+    return {**row, "debt": round(row["total"] - row["paid"], 2), "result": status,
+            "linked_txs": linked_txs(conn).get(creditor_id, [])}
+
+
+@router.post("/creditors/{creditor_id}/link-tx")
+def link_creditor_tx(creditor_id: str, body: LinkTxIn):
+    """Оплатить обязательство операцией: сумму к `paid` прибавляет сервер, повтор ничего не меняет."""
+    import creditor_payments
     conn = get_production()
     try:
+        conn.execute("BEGIN IMMEDIATE")
+        status = creditor_payments.link(conn, creditor_id, body.source, body.tx_id, body.amount)
+        conn.commit()
+        return _creditor_answer(conn, creditor_id, status)
+    finally:
+        conn.close()
+
+
+@router.post("/creditors/{creditor_id}/unlink-tx")
+def unlink_creditor_tx(creditor_id: str, body: UnlinkTxIn):
+    """Отвязать операцию: `paid` уменьшается на неё, закрытое оплатой снова открыто."""
+    import creditor_payments
+    conn = get_production()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        status = creditor_payments.unlink(conn, creditor_id, body.source, body.tx_id)
+        conn.commit()
+        return _creditor_answer(conn, creditor_id, status)
+    finally:
+        conn.close()
+
+
+@router.patch("/creditors/{creditor_id}")
+def update_creditor(creditor_id: str, body: CreditorPatch):
+    """Правка полей. Ссылка на операцию здесь — для прежних клиентов: она идёт через
+    link-tx / unlink-tx, а присланный рядом `paid` не учитывается — сумму считает сервер."""
+    import creditor_payments
+    data = body.model_dump(exclude_unset=True)
+    conn = get_production()
+    try:
+        if data.keys() & set(creditor_payments.COL.values()):
+            conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT * FROM creditors WHERE id = ?", (creditor_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Not found")
+        relinked = False
+        for source, col in creditor_payments.COL.items():
+            if col not in data:
+                continue
+            new, old = data.pop(col) or None, row[col]
+            if str(new or "") == str(old or ""):
+                continue
+            if new:
+                creditor_payments.link(conn, creditor_id, source, new)
+            else:
+                creditor_payments.unlink(conn, creditor_id, source, old)
+            relinked = True
+        if relinked:
+            data.pop("paid", None)
         # exclude_unset (а не exclude_none): явный null должен ДОХОДИТЬ до UPDATE —
         # «Отвязать» шлёт {finance_tx_id: null}, и exclude_none молча съедал отвязку.
         # Не присланные поля по-прежнему не трогаются (паттерн update_receivable).
         fields, params = [], []
-        for field, val in body.model_dump(exclude_unset=True).items():
+        for field, val in data.items():
             fields.append(f"{field} = ?")
             params.append(val)
         if not fields:
-            return dict(row)
+            conn.commit()
+            row = dict(conn.execute("SELECT * FROM creditors WHERE id = ?", (creditor_id,)).fetchone())
+            return {**row, "debt": round(row["total"] - row["paid"], 2)}
         from obligations import CLOSE_REASONS
         if body.closed_reason is not None and body.closed_reason not in CLOSE_REASONS:
             raise HTTPException(status_code=400, detail=f"closed_reason: одно из {CLOSE_REASONS}")
@@ -1690,6 +1761,9 @@ def update_creditor(creditor_id: str, body: CreditorPatch):
                          (body.closed_reason, creditor_id))
         elif body.status in ("open", "partial"):
             conn.execute("UPDATE creditors SET closed_at = NULL, closed_reason = NULL WHERE id = ?", (creditor_id,))
+        elif body.status is None and data.get("paid") is not None:
+            now = conn.execute("SELECT paid FROM creditors WHERE id = ?", (creditor_id,)).fetchone()
+            creditor_payments.reopen_if_unpaid(conn, row, now["paid"] or 0)
         # Полностью погашенное не остаётся открытым: иначе строка висит в «Мы должны»
         # с нулевым остатком и в долге подрядчика. Порог 0.01 — деньги в REAL (Б3).
         conn.execute("""
@@ -1764,12 +1838,88 @@ def _current_month() -> str:
     return date.today().strftime("%Y-%m")
 
 
+def _months(start: str, end: str) -> List[str]:
+    y, m = int(start[:4]), int(start[5:7])
+    out = []
+    while f"{y:04d}-{m:02d}" <= end:
+        out.append(f"{y:04d}-{m:02d}")
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    return out
+
+
+def _accrued_by_hand(conn, t: dict) -> dict:
+    """{месяц: сумма} — начисления мастеру за этот шаблон, внесённые в лицевой счёт руками.
+
+    Месяц — из текста («Аренда мастерской — 2026-11»), нет — из даты проводки. За тот же
+    расход считаем проводку вне заказов и обязательств, где названо имя шаблона либо
+    совпала сумма и главное слово имени («аренда за ноябрь»)."""
+    import re as _re
+    if not t["master_id"]:
+        return {}
+    name = (t["name"] or "").casefold().strip()
+    stems = [w[:5] for w in _re.findall(r"\w{5,}", name)]
+    out: dict = {}
+    for r in conn.execute("""SELECT amount, happened_at, note FROM master_ledger
+                              WHERE master_id = ? AND kind = 'accrual' AND creditor_id IS NULL AND order_id IS NULL""",
+                          (t["master_id"],)):
+        note = (r["note"] or "").casefold()
+        same_sum = abs((r["amount"] or 0) - (t["amount"] or 0)) < 0.01
+        if not ((name and name in note) or (same_sum and any(s in note for s in stems))):
+            continue
+        named = _re.search(r"\b\d{4}-(?:0[1-9]|1[0-2])\b", note)
+        period = named.group(0) if named else (r["happened_at"] or "")[:7]
+        out[period] = round(out.get(period, 0) + (r["amount"] or 0), 2)
+    return out
+
+
+def _accrue_fixed(conn, upto: Optional[str] = None) -> int:
+    """Начислить постоянные расходы ПО КАЛЕНДАРЮ: каждый месяц от начала шаблона до upto
+    (не дальше текущего), кроме уже начисленных — строкой или руками. Без commit.
+
+    Начало — месяц создания шаблона, после выключения — месяц включения (accrue_from). Учёт
+    уже начат позже (первая строка или ручная проводка) — месяцы до него задним числом не
+    начисляем: долга, которого никто не вёл, программа не придумывает."""
+    end = min(upto or _current_month(), _current_month())
+    made = 0
+    for t in [dict(r) for r in conn.execute("SELECT * FROM fixed_obligations WHERE active = 1").fetchall()]:
+        have = {r[0] for r in conn.execute("SELECT period FROM creditors WHERE fixed_id = ?", (t["id"],))}
+        have |= set(_accrued_by_hand(conn, t))
+        start = max((t["created_at"] or _current_month())[:7], t["accrue_from"] or "", min(have, default=""))
+        day = min(max(int(t["pay_day"] or 1), 1), 28)
+        for period in _months(start, end):
+            if period in have:
+                continue
+            cid = str(uuid.uuid4())
+            conn.execute(
+                """INSERT INTO creditors (id, name, total, paid, description, due_date,
+                                          status, kind, period, fixed_id)
+                   VALUES (?, ?, ?, 0, ?, ?, 'open', 'fixed', ?, ?)""",
+                (cid, t["name"], t["amount"], t["note"], f"{period}-{day:02d}", period, t["id"]))
+            audit(conn, "creditor", cid, "create", f"Начислено «{t['name']}» за {period}: {t['amount']:g} ₽")
+            made += 1
+    return made
+
+
+@router.post("/fixed-obligations/accrue")
+def accrue_fixed_obligations():
+    """Начислить всё, что подошло по календарю. Повтор безопасен."""
+    conn = get_production()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        made = _accrue_fixed(conn)
+        conn.commit()
+        return {"ok": True, "created": made}
+    finally:
+        conn.close()
+
+
 @router.get("/fixed-obligations")
 def list_fixed_obligations(month: Optional[str] = None):
     """Шаблоны постоянных расходов + состояние оплаты за месяц.
 
-    Экземпляры до-создаются в creditors (kind='fixed', period=месяц) при первом
-    обращении за месяц — гасятся обычной механикой (PATCH /creditors/{id})."""
+    Какой месяц открыт, на долг не влияет: здесь лишь догоняется календарь (_accrue_fixed) —
+    месяц до начала шаблона и будущий ничего не создают, пропущенные начисляются, внесённые
+    руками не повторяются. Гасятся строки обычной механикой (link-tx, PATCH /creditors/{id})."""
     month = month or _current_month()
     import re as _re
     if not _re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month):
@@ -1782,25 +1932,12 @@ def list_fixed_obligations(month: Optional[str] = None):
                 ORDER BY COALESCE(fo.pay_day, 99), fo.name"""
         ).fetchall()]
 
-        # До-создаём экземпляры за месяц для активных шаблонов
-        for t in templates:
-            if not t["active"]:
-                continue
-            exists = conn.execute(
-                "SELECT id FROM creditors WHERE fixed_id = ? AND period = ?",
-                (t["id"], month),
-            ).fetchone()
-            if not exists:
-                day = min(max(int(t["pay_day"] or 1), 1), 28)
-                conn.execute(
-                    """INSERT INTO creditors (id, name, total, paid, description, due_date,
-                                              status, kind, period, fixed_id)
-                       VALUES (?, ?, ?, 0, ?, ?, 'open', 'fixed', ?, ?)""",
-                    (str(uuid.uuid4()), t["name"], t["amount"], t["note"],
-                     f"{month}-{day:02d}", month, t["id"]),
-                )
+        conn.execute("BEGIN IMMEDIATE")
+        _accrue_fixed(conn, month)
         conn.commit()
 
+        from creditor_payments import linked_txs
+        txs = linked_txs(conn)
         items = []
         for t in templates:
             inst = conn.execute(
@@ -1810,7 +1947,9 @@ def list_fixed_obligations(month: Optional[str] = None):
             ).fetchone()
             row = {**t, "creditor_id": None, "month_total": None, "paid": 0.0,
                    "debt": None, "status": None, "due_date": None,
-                   "finance_tx_id": None, "zenmoney_tx_id": None}
+                   "finance_tx_id": None, "zenmoney_tx_id": None, "linked_txs": [],
+                   # начислено проводкой лицевого счёта — своей строки у месяца нет
+                   "accrued_by_hand": None if inst else _accrued_by_hand(conn, t).get(month)}
             if inst:
                 row.update({
                     "creditor_id": inst["id"],
@@ -1821,6 +1960,7 @@ def list_fixed_obligations(month: Optional[str] = None):
                     "due_date": inst["due_date"],
                     "finance_tx_id": inst["finance_tx_id"],
                     "zenmoney_tx_id": inst["zenmoney_tx_id"],
+                    "linked_txs": txs.get(inst["id"], []),
                 })
             items.append(row)
 
@@ -1860,17 +2000,24 @@ def create_fixed_obligation(body: FixedObligationIn):
 def update_fixed_obligation(fixed_id: str, body: FixedObligationPatch):
     conn = get_production()
     try:
-        if not conn.execute("SELECT id FROM fixed_obligations WHERE id = ?", (fixed_id,)).fetchone():
+        conn.execute("BEGIN IMMEDIATE")
+        old = conn.execute("SELECT * FROM fixed_obligations WHERE id = ?", (fixed_id,)).fetchone()
+        if not old:
             raise HTTPException(status_code=404, detail="Not found")
+        # Прошедшие месяцы начисляются по прежним условиям — до правки суммы или выключения.
+        _accrue_fixed(conn)
         fields, params = [], []
         for field, val in body.model_dump(exclude_unset=True).items():   # null очищает поле
             fields.append(f"{field} = ?")
             params.append(val)
         if fields:
             _check_master(conn, body.master_id)
+            if body.active and not old["active"]:
+                fields.append("accrue_from = ?")      # за время простоя долга не было
+                params.append(_current_month())
             params.append(fixed_id)
             conn.execute(f"UPDATE fixed_obligations SET {', '.join(fields)} WHERE id = ?", params)
-            conn.commit()
+        conn.commit()
         return dict(conn.execute("SELECT * FROM fixed_obligations WHERE id = ?", (fixed_id,)).fetchone())
     finally:
         conn.close()

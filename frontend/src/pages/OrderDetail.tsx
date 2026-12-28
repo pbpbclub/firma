@@ -17,6 +17,8 @@ import { fmtMoney, fmtDate } from "../components/ui/format";
 import { clientPrice } from "../components/ui/priceMath";
 import { ESTIMATE_STATUS } from "../components/domain";
 import { ordersApi, customersApi, estimatesApi, expensesApi, paymentsApi } from "../api";
+import { ObligationsConfirmModal } from "../components/order/ObligationsConfirmModal";
+import { errText } from "../components/closing/shared";
 import { Plus, CaretRight, Trash, LinkSimple, PencilSimple, Warning, ArrowsSplit } from "@phosphor-icons/react";
 import { ExpenseModal, EXPENSE_CATEGORIES } from "../components/ExpenseModal";
 import { ProfitLadder, PlanFactDuel } from "../components/OrderFinance";
@@ -375,6 +377,7 @@ export default function OrderDetail() {
     qc.invalidateQueries({ queryKey: ["order-detail", id] });
     qc.invalidateQueries({ queryKey: ["orders-v2"] });
     qc.invalidateQueries({ queryKey: ["orders-plan-fact-summary"] });
+    qc.invalidateQueries({ queryKey: ["creditors"] });       // откат и правка расхода возвращают долг
   };
 
   const saveExpense = useMutation({
@@ -481,6 +484,8 @@ export default function OrderDetail() {
     onSuccess: () => invalidateReserve(),
   });
 
+  // Заказ с деньгами не удаляется (409 order_has_money) — то же окно предлагает архив.
+  const [archiveConfirm, setArchiveConfirm] = useState<any>(null);
   const deleteMutation = useMutation({
     mutationFn: () => ordersApi.delete(id!),
     onSuccess: () => {
@@ -488,6 +493,20 @@ export default function OrderDetail() {
       navigate("/orders");
     },
   });
+  const hasMoney = (deleteMutation.error as any)?.response?.data?.detail?.code === "order_has_money";
+  const archiveMutation = useMutation({
+    mutationFn: (opts?: { close_obligations: boolean; only_ids: string[] }) => ordersApi.archive(id!, opts),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["orders-v2"] });
+      qc.invalidateQueries({ queryKey: ["creditors"] });
+      navigate("/orders");
+    },
+    onError: (e: any) => {
+      const d = e?.response?.data?.detail;
+      if (d?.code === "obligations_unpaid") { setConfirmDelete(false); setArchiveConfirm(d); }
+    },
+  });
+  const closeDelete = () => { setConfirmDelete(false); deleteMutation.reset(); archiveMutation.reset(); };
 
   const addEstimateMutation = useMutation({
     mutationFn: () => estimatesApi.createSet(id!),
@@ -578,10 +597,24 @@ export default function OrderDetail() {
         {/* Delete confirmation modal */}
         {confirmDelete && (
           <ConfirmModal
-            message={`Удалить заказ «${order?.title ?? ""}»? Это действие необратимо — сметы и платежи будут удалены навсегда.`}
-            confirmLabel={deleteMutation.isPending ? "Удаляем..." : "Удалить"}
-            onConfirm={() => deleteMutation.mutate()}
-            onCancel={() => setConfirmDelete(false)}
+            message={archiveMutation.isError ? errText(archiveMutation.error)
+              : deleteMutation.isError ? errText(deleteMutation.error)
+              : `Удалить заказ «${order?.title ?? ""}»? Это действие необратимо — сметы будут удалены навсегда.`}
+            confirmLabel={archiveMutation.isPending ? "Убираем..." : deleteMutation.isPending ? "Удаляем..."
+              : hasMoney ? (order?.archived ? "Понятно" : "В архив") : "Удалить"}
+            onConfirm={() => !hasMoney ? deleteMutation.mutate() : order?.archived ? closeDelete() : archiveMutation.mutate(undefined)}
+            onCancel={closeDelete}
+          />
+        )}
+        {archiveConfirm && (
+          <ObligationsConfirmModal
+            eyebrow="В АРХИВ" saveLabel="В архив"
+            intro={<>Заказ уходит в архив, а по его смете остались обязательства на <b>{fmtMoney(archiveConfirm.unpaid_total || 0)}</b>.
+              Архив закрывает их. Сними галочку у строки, если реально должны: она останется долгом.</>}
+            items={archiveConfirm.items || []} total={archiveConfirm.unpaid_total || 0} saving={archiveMutation.isPending}
+            previewReason="order_archived" initialDelta={archiveConfirm.ledger_delta}
+            onConfirm={ids => archiveMutation.mutate({ close_obligations: true, only_ids: ids })}
+            onCancel={() => { setArchiveConfirm(null); archiveMutation.reset(); }}
           />
         )}
 

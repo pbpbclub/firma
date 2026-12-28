@@ -71,6 +71,9 @@ export function ExpenseModal({ orderId, expense, existingExpenses = [], extras =
   const [accountableId, setAccountableId] = useState(expense?.accountable_person_id ?? "");
   const [dupConfirmed, setDupConfirmed] = useState(false);
   const [extraId, setExtraId] = useState<string>(expense?.extra_id ?? "");
+  // Ссылку на операцию форма не шлёт — сервер хранит её сам; снять можно только явно.
+  const hasTx = !!(expense?.finance_tx_id || expense?.zenmoney_tx_id);
+  const [unlinkTx, setUnlinkTx] = useState(false);
   const [settledBy, setSettledBy] = useState<string>(expense?.settled_by ?? "cash");
 
   const { data: masters = [] } = useQuery({ queryKey: ["masters"], queryFn: mastersApi.list });
@@ -138,6 +141,7 @@ export function ExpenseModal({ orderId, expense, existingExpenses = [], extras =
       accountable_person_id: !noCash && paySource === "accountable" ? accountableId : null,
       extra_id: extraId || null,
       settled_by: settledBy,
+      ...(unlinkTx ? { finance_tx_id: null, zenmoney_tx_id: null } : {}),
     });
   };
 
@@ -278,6 +282,19 @@ export function ExpenseModal({ orderId, expense, existingExpenses = [], extras =
             </div>
           )}
         </div>
+
+        {hasTx && (
+          <div style={{ marginTop: 14, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, fontSize: 11, color: "#6B6355", lineHeight: 1.5 }}>
+            <span>{unlinkTx
+              ? "После сохранения расход останется в заказе, а операция вернётся в «Разноску»."
+              : `Связан с операцией ${expense?.finance_tx_id ? "банка" : "ZenMoney"}.`}</span>
+            <button type="button" onClick={() => setUnlinkTx(v => !v)}
+              style={{ flexShrink: 0, border: "1px solid #EDEBE6", background: "#fff", color: unlinkTx ? "#6B6355" : "#8B3A3A",
+                       padding: "4px 10px", fontSize: 11, cursor: "pointer", fontFamily: "inherit" }}>
+              {unlinkTx ? "Не отвязывать" : "Отвязать"}
+            </button>
+          </div>
+        )}
 
         {/* Похоже на дубль: уже есть трата с тем же поставщиком/суммой в ±3 дня */}
         {dupCandidate && (

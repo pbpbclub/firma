@@ -1921,26 +1921,46 @@ async def update_order(order_id: str, body: dict = Body(...)):
         conn.close()
 
 
+def _order_money(conn, oid: str) -> list[str]:
+    """Прошедшие по заказу деньги словами; пусто — заказ можно удалить."""
+    from obligations import coverage
+    found = []
+    for table, word in (("payments", "платежи клиента"), ("expenses", "расходы"),
+                        ("master_ledger", "записи лицевых счетов")):
+        n, total = conn.execute(f"SELECT COUNT(*), COALESCE(SUM(amount), 0) FROM {table} WHERE order_id = ?", (oid,)).fetchone()
+        if n:
+            found.append(f"{word}: {n} на {total:g} ₽")
+    cov = coverage(conn, [oid])
+    paid = [c for c in conn.execute("SELECT id, paid FROM creditors WHERE order_id = ?", (oid,)).fetchall()
+            if (c["paid"] or 0) > 0.01 or cov.get(c["id"], {}).get("covered", 0) > 0.01]
+    if paid:
+        found.append(f"оплаченные обязательства: {len(paid)}")
+    tf = _transit_facts(conn).get(oid) or {}
+    zm = (tf.get("fact") or 0) + (tf.get("fact_extra") or 0)
+    if zm and not found:
+        found.append(f"выплаты в разноске фин-агента на {zm:g} ₽")
+    return found
+
+
 @router.delete("/{order_id}")
 def delete_order(order_id: str):
+    """Удалить пустой заказ. По которому прошли деньги — 409 order_has_money: он уходит в архив."""
     conn = get_production()
     try:
+        conn.execute("BEGIN IMMEDIATE")
         r = conn.execute("SELECT * FROM orders WHERE id = ? OR number = ?", (order_id, order_id)).fetchone()
         if not r:
             raise HTTPException(status_code=404, detail="Not found")
         oid = r["id"]
-        # ИНВАРИАНТ: заказ — план-оболочка. Удаляем ТОЛЬКО его план-данные в production.db.
-        # Факты не удаляем никогда: банковские транзакции (finance.db/ДДС), личные финансы
-        # (zenmoney.db), каталог, обязательства (creditors) — основа системы.
-        conn.execute("DELETE FROM payments WHERE order_id = ?", (oid,))
+        # ИНВАРИАНТ: заказ — план-оболочка, удаляется только план. Факты (платежи, расходы,
+        # выплаты) не удаляем никогда: есть хоть один — отказ (28.12.2026).
+        money = _order_money(conn, oid)
+        if money:
+            raise HTTPException(status_code=409, detail={
+                "code": "order_has_money", "items": money,
+                "message": f"По заказу «{r['title']}» прошли деньги ({'; '.join(money)}) — удалить нельзя, отправь в архив"})
         conn.execute("DELETE FROM stages WHERE order_id = ?", (oid,))
         conn.execute("DELETE FROM events WHERE order_id = ?", (oid,))
-        # Касса фондов: движение связано fund_transactions.expense_id — иначе после
-        # удаления расходов в кассе остаются фантомные списания (как в delete_expense).
-        conn.execute(
-            "DELETE FROM fund_transactions WHERE expense_id IN (SELECT id FROM expenses WHERE order_id = ?)",
-            (oid,))
-        conn.execute("DELETE FROM expenses WHERE order_id = ?", (oid,))  # legacy MES, FK на orders
         # Картинки позиций сметы каскад снимет сам, файлы на диске — нет:
         # собираем пути до удаления, сносим после коммита (media.media_files_of).
         from routers.media import media_files_of, unlink_files
@@ -2830,25 +2850,26 @@ def add_expense(order_id: str, body: ExpenseIn):
 
 @router.put("/{order_id}/expenses/{expense_id}")
 def update_expense(order_id: str, expense_id: str, body: ExpenseIn):
-    _validate_expense(body)
+    """Правка расхода. Неприсланное поле остаётся как было, присланный null — очищает.
+
+    Форма ссылку на операцию не шлёт, и раньше правка названия стирала её: списание
+    возвращалось в «Разноску», а трата задваивалась (28.12.2026). Отвязать от банка —
+    явно: `finance_tx_id: null` / `zenmoney_tx_id: null`."""
+    from creditor_payments import expense_edited
     conn = get_production()
     try:
+        conn.execute("BEGIN IMMEDIATE")
         r = conn.execute(
             "SELECT * FROM expenses WHERE id = ? AND order_id IN (SELECT id FROM orders WHERE id = ? OR number = ?)",
             (expense_id, order_id, order_id)
         ).fetchone()
         if not r:
             raise HTTPException(status_code=404, detail="Not found")
-        # extra_id разводит контуры учёта (смета vs доп), поэтому дефолт модели его
-        # не затирает: поле не прислали — оставляем как было, прислали null — снимаем
-        # привязку. Форма расхода шлёт его всегда, но клиент постарше (или скрипт)
-        # иначе молча вернул бы расход допа в себестоимость сметы.
-        extra_id = (_check_extra(conn, r["order_id"], body.extra_id)
-                    if "extra_id" in body.model_fields_set else r["extra_id"])
-        # settled_by — тем же правилом: клиент постарше, не знающий поля, не должен
-        # молча превращать «закрыто зачётом» в «деньги ушли» и переворачивать сальдо.
-        settled_by = (body.settled_by if "settled_by" in body.model_fields_set
-                      else r["settled_by"])
+        body = body.model_copy(update={k: r[k] for k in ExpenseIn.model_fields
+                                       if k not in body.model_fields_set})
+        _validate_expense(body)
+        # Сохранённую ссылку на доп не перепроверяем — только присланную.
+        extra_id = _check_extra(conn, r["order_id"], body.extra_id) if body.extra_id != r["extra_id"] else r["extra_id"]
         conn.execute(
             """UPDATE expenses SET title = ?, amount = ?, category = ?, supplier = ?, master_id = ?,
                       expense_date = COALESCE(?, expense_date), creditor_id = ?,
@@ -2859,13 +2880,15 @@ def update_expense(order_id: str, expense_id: str, body: ExpenseIn):
              body.expense_date, _autolink_creditor(conn, r["order_id"], body),
              body.finance_tx_id, body.zenmoney_tx_id,
              body.payment_source, body.accountable_person_id if body.payment_source == "accountable" else None,
-             extra_id, settled_by, expense_id)
+             extra_id, body.settled_by, expense_id)
         )
         _sync_cash_fund(conn, expense_id, body)
+        row = conn.execute("SELECT * FROM expenses WHERE id = ?", (expense_id,)).fetchone()
+        expense_edited(conn, r, row)
         audit(conn, "expense", expense_id, "update",
               f"Правка расхода «{body.title.strip()}»: {body.amount:g} ₽", before_row=r)
         conn.commit()
-        return dict(conn.execute("SELECT * FROM expenses WHERE id = ?", (expense_id,)).fetchone())
+        return dict(row)
     finally:
         conn.close()
 
@@ -2966,6 +2989,10 @@ def split_expense(order_id: str, expense_id: str, body: SplitIn):
             _sync_cash_fund(conn, eid, ExpenseIn(
                 title=p_title, amount=p.amount, category=p.category,
                 payment_source=r["payment_source"], expense_date=r["expense_date"]))
+        # Откат части вернёт обязательству ровно её сумму
+        from creditor_payments import expense_split
+        expense_split(conn, expense_id, [(eid, p.amount) for eid, p in zip([expense_id] + new_ids, body.parts)
+                                         if not p.purpose])
         conn.commit()
         rows = [dict(x) for x in conn.execute(
             "SELECT * FROM expenses WHERE id IN ({}) ORDER BY created_at".format(
@@ -2977,21 +3004,27 @@ def split_expense(order_id: str, expense_id: str, body: SplitIn):
 
 @router.delete("/{order_id}/expenses/{expense_id}")
 def delete_expense(order_id: str, expense_id: str, with_group: bool = False):
-    """with_group=true удаляет всю группу разноски (одна поездка на несколько заказов)."""
+    """with_group=true удаляет всю группу разноски (одна поездка на несколько заказов).
+    Оплаченное этим расходом обязательство снова становится долгом."""
+    from creditor_payments import undo_expenses
     conn = get_production()
     try:
+        conn.execute("BEGIN IMMEDIATE")
         r = conn.execute(
-            "SELECT id, group_id FROM expenses WHERE id = ? AND order_id IN (SELECT id FROM orders WHERE id = ? OR number = ?)",
+            "SELECT * FROM expenses WHERE id = ? AND order_id IN (SELECT id FROM orders WHERE id = ? OR number = ?)",
             (expense_id, order_id, order_id)
         ).fetchone()
         if not r:
             raise HTTPException(status_code=404, detail="Not found")
         if with_group and r["group_id"]:
-            ids = [x["id"] for x in conn.execute("SELECT id FROM expenses WHERE group_id = ?", (r["group_id"],)).fetchall()]
+            group = conn.execute("SELECT * FROM expenses WHERE group_id = ?", (r["group_id"],)).fetchall()
+            ids = [x["id"] for x in group]
+            returned = undo_expenses(conn, group)
             cur = conn.execute("DELETE FROM expenses WHERE group_id = ?", (r["group_id"],))
             deleted = cur.rowcount
         else:
             ids = [expense_id]
+            returned = undo_expenses(conn, [r])
             conn.execute("DELETE FROM expenses WHERE id = ?", (expense_id,))
             deleted = 1
         # Подчистить связанные движения кассы (наличные расходы).
@@ -3000,6 +3033,6 @@ def delete_expense(order_id: str, expense_id: str, with_group: bool = False):
         audit(conn, "expense", expense_id, "delete",
               f"Удалён расход ({deleted} строк{'а' if deleted == 1 else ''})")
         conn.commit()
-        return {"ok": True, "deleted": deleted}
+        return {"ok": True, "deleted": deleted, "obligations_returned": returned}
     finally:
         conn.close()

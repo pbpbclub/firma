@@ -4,6 +4,7 @@ import { Loading } from "../components/ui/Loading";
 import { EmptyState } from "../components/ui/EmptyState";
 import { Briefcase, MagnifyingGlass, X, ArrowsClockwise, Tag, PencilSimple, Trash, LinkSimple, Eye, EyeSlash } from "@phosphor-icons/react";
 import { zenmoneyApi, payeeRulesApi, mastersApi, customersApi, financeApi, inboxApi } from "../api";
+import { errText } from "../components/closing/shared";
 import { getUser, useMe } from "../auth";
 import { ThirdPartyBlock, ThirdPartyModal, ThirdPartyTag, useThirdParty } from "../components/money/ThirdParty";
 import { AllocNote } from "../components/money/AllocNote";
@@ -371,12 +372,9 @@ function LinkZenModal({ tx, creditorByZenTx, onClose }: {
   });
 
   const link = useMutation({
-    mutationFn: ({ creditorId, txId }: { creditorId: string; txId: string | null }) => {
-      const patch: any = { zenmoney_tx_id: txId };
-      if (txId !== null) patch.paid = tx.outcome;
-      return financeApi.updateCreditor(creditorId, patch);
-    },
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["creditors-all"] }); onClose(); },
+    mutationFn: ({ creditorId, unlink }: { creditorId: string; unlink?: boolean }) =>
+      (unlink ? financeApi.unlinkCreditorTx : financeApi.linkCreditorTx)(creditorId, "zen", String(tx.id)),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["creditors-all"] }); qc.invalidateQueries({ queryKey: ["alloc-map"] }); onClose(); },
   });
 
   const currentCreditor = creditorByZenTx.get(String(tx.id));
@@ -395,10 +393,11 @@ function LinkZenModal({ tx, creditorByZenTx, onClose }: {
           <div style={{ fontSize: 14, fontWeight: 700, color: "#1A1A1A" }}>{tx.payee || tx.comment || "—"}</div>
           <div style={{ fontSize: 11, color: "#A89070", marginTop: 2 }}>{tx.date} · −{fmtAmt(tx.outcome)}</div>
         </div>
+        {link.isError && <div style={{ padding: "8px 20px", fontSize: 11, color: "#8B3A3A" }}>{errText(link.error)}</div>}
         {currentCreditor && (
           <div style={{ padding: "8px 20px", background: "#F2FDF5", borderBottom: "1px solid #D0EDD8", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <div style={{ fontSize: 11, color: "#4A7C59" }}><LinkSimple size={11} style={{ marginRight: 4 }} />Привязано: <strong>{currentCreditor.name}</strong></div>
-            <button type="button" onClick={() => link.mutate({ creditorId: currentCreditor.id, txId: null })}
+            <button type="button" onClick={() => link.mutate({ creditorId: currentCreditor.id, unlink: true })}
               style={{ fontSize: 11, color: "#8B3A3A", background: "none", border: "none", cursor: "pointer", padding: 0 }}>Отвязать</button>
           </div>
         )}
@@ -413,7 +412,7 @@ function LinkZenModal({ tx, creditorByZenTx, onClose }: {
             const isLinked = currentCreditor?.id === c.id;
             return (
               <div key={c.id}
-                onClick={() => link.mutate({ creditorId: c.id, txId: String(tx.id) })}
+                onClick={() => link.mutate({ creditorId: c.id })}
                 style={{ display: "grid", gridTemplateColumns: "1fr 100px 80px", padding: "9px 20px", borderBottom: "1px solid #F2EFE9", cursor: "pointer", background: isLinked ? "#F2FDF5" : "transparent", alignItems: "center", gap: 10 }}
                 onMouseEnter={e => { if (!isLinked) e.currentTarget.style.background = "#FAF8F5"; }}
                 onMouseLeave={e => { if (!isLinked) e.currentTarget.style.background = "transparent"; }}
@@ -571,7 +570,7 @@ export default function ZenMoneyPage() {
   const creditorByZenTx = useMemo(() => {
     const m = new Map<string, any>();
     for (const c of (allCreditors?.items ?? []) as any[]) {
-      if (c.zenmoney_tx_id) m.set(String(c.zenmoney_tx_id), c);
+      for (const t of c.linked_txs ?? []) if (t.source === "zen") m.set(String(t.tx_id), c);
     }
     return m;
   }, [allCreditors]);
@@ -600,6 +599,7 @@ export default function ZenMoneyPage() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["expenses-map"] });
       queryClient.invalidateQueries({ queryKey: ["zm-transactions"] });
+      queryClient.invalidateQueries({ queryKey: ["creditors-all"] });
     },
   });
 

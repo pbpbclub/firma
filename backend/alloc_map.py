@@ -144,6 +144,15 @@ def build(with_transactions: bool = True, scope=None) -> dict:
             d = dict(r)
             for k in keys(d):
                 put("creditor", k, title=d["description"] or d["name"], amount=d["paid"], **d)
+        # вторая и следующие оплаты того же обязательства в его поле не помещаются (28.12.2026)
+        for r in conn.execute("""
+            SELECT p.source AS src, p.tx_id, p.amount, c.id AS creditor_id, c.name, c.total, c.paid, c.description,
+                   o.id AS order_id, o.number, o.title AS order_title
+              FROM creditor_payments p JOIN creditors c ON c.id = p.creditor_id LEFT JOIN orders o ON o.id = c.order_id
+             WHERE p.expense_id IS NULL
+               AND CAST(CASE p.source WHEN 'bank' THEN c.finance_tx_id ELSE c.zenmoney_tx_id END AS TEXT) IS NOT p.tx_id""").fetchall():
+            d = dict(r)
+            put("creditor", f"{d.pop('src')}:{d.pop('tx_id')}", title=d["description"] or d["name"], **d)
         # accountable_ops — выдачи под отчёт
         for r in conn.execute("""
             SELECT a.id AS op_id, a.kind AS op_kind, a.amount, a.date, a.note, a.finance_tx_id, a.zenmoney_tx_id,

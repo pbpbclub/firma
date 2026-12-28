@@ -5,6 +5,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Loading } from "../components/ui/Loading";
 import { EmptyState } from "../components/ui/EmptyState";
 import { financeApi, zenmoneyApi, ordersApi, ledgerApi, snoozeApi, mastersApi } from "../api";
+import { errText } from "../components/closing/shared";
 import { SnoozeModal } from "../components/money/SnoozeModal";
 import { useNavigate } from "react-router-dom";
 import { Bank, X, Check, Plus, LinkSimple, BellSlash, ArrowCounterClockwise } from "@phosphor-icons/react";
@@ -883,14 +884,15 @@ function LinkTxModal({ creditor, onClose }: { creditor: any; onClose: () => void
   });
 
   const link = useMutation({
-    mutationFn: (data: { finance_tx_id?: string | null; zenmoney_tx_id?: string | null; paid?: number }) =>
-      financeApi.updateCreditor(creditor.id, data),
+    mutationFn: ({ txId, unlink }: { txId: string; unlink?: boolean }) =>
+      (unlink ? financeApi.unlinkCreditorTx : financeApi.linkCreditorTx)(creditor.id, tab === "finance" ? "bank" : "zen", txId),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["creditors"] }); qc.invalidateQueries({ queryKey: ["fixed-obligations"] }); onClose(); },
   });
 
   const txs: any[] = tab === "finance" ? (finTxs as any[]) : (zenTxs as any[]);
   const loading = tab === "finance" ? finLoading : zenLoading;
-  const linkedId = tab === "finance" ? creditor.finance_tx_id : creditor.zenmoney_tx_id;
+  // Оплат у обязательства может быть несколько — каждая отвязывается отдельно
+  const linked: any[] = (creditor.linked_txs ?? []).filter((t: any) => t.source === (tab === "finance" ? "bank" : "zen"));
 
   const filtered = search
     ? txs.filter((t: any) => {
@@ -926,18 +928,19 @@ function LinkTxModal({ creditor, onClose }: { creditor: any; onClose: () => void
         </div>
 
         {/* Already linked */}
-        {linkedId && (
-          <div style={{ padding: "8px 20px", background: "#F2FDF5", borderBottom: "1px solid #D0EDD8", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+        {link.isError && <div style={{ padding: "8px 20px", fontSize: 11, color: "#8B3A3A" }}>{errText(link.error)}</div>}
+        {linked.map((t: any) => (
+          <div key={t.tx_id} style={{ padding: "8px 20px", background: "#F2FDF5", borderBottom: "1px solid #D0EDD8", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <div style={{ fontSize: 11, color: "#4A7C59" }}>
               <LinkSimple size={11} style={{ marginRight: 4 }} />
-              Привязана транзакция
+              Привязана транзакция{t.amount != null && ` · ${fmtAmt(t.amount)}`}
             </div>
-            <button type="button"
-              onClick={() => link.mutate(tab === "finance" ? { finance_tx_id: null, paid: 0 } : { zenmoney_tx_id: null, paid: 0 })}
+            <button type="button" disabled={link.isPending}
+              onClick={() => link.mutate({ txId: String(t.tx_id), unlink: true })}
               style={{ fontSize: 11, color: "#8B3A3A", background: "none", border: "none", cursor: "pointer", padding: 0 }}
             >Отвязать</button>
           </div>
-        )}
+        ))}
 
         {/* Search */}
         <div style={{ padding: "8px 20px", borderBottom: "1px solid #F2EFE9" }}>
@@ -951,12 +954,12 @@ function LinkTxModal({ creditor, onClose }: { creditor: any; onClose: () => void
           {loading && <Loading compact />}
           {!loading && filtered.length === 0 && <EmptyState compact title="Транзакции не найдены" />}
           {!loading && filtered.map((t: any) => {
-            const isLinked = String(t.id) === String(linkedId);
+            const isLinked = linked.some((l: any) => String(l.tx_id) === String(t.id));
             const label = t.counterparty || t.payee || t.purpose || t.comment || "—";
             const amt = t.amount ?? (t.outcome || 0);
             return (
               <div key={t.id}
-                onClick={() => link.mutate(tab === "finance" ? { finance_tx_id: String(t.id), paid: amt } : { zenmoney_tx_id: String(t.id), paid: amt })}
+                onClick={() => { if (!link.isPending) link.mutate({ txId: String(t.id) }); }}
                 style={{
                   display: "grid", gridTemplateColumns: "80px 1fr 100px",
                   padding: "9px 20px", borderBottom: "1px solid #F2EFE9", cursor: "pointer",
@@ -1679,7 +1682,7 @@ function FixedTab() {
   const toCreditor = (f: any) => ({
     id: f.creditor_id, name: f.name, total: f.month_total, paid: f.paid,
     debt: f.debt, description: f.note, due_date: f.due_date, status: f.status,
-    finance_tx_id: f.finance_tx_id, zenmoney_tx_id: f.zenmoney_tx_id,
+    finance_tx_id: f.finance_tx_id, zenmoney_tx_id: f.zenmoney_tx_id, linked_txs: f.linked_txs,
   });
 
   const monthOptions = useMemo(() => {
@@ -1766,6 +1769,7 @@ function FixedTab() {
                 <div style={{ fontSize: 13, fontWeight: 500, color: "#1A1A1A" }}>{f.name}</div>
                 {f.master_name && <div style={{ fontSize: 10, color: "#A89070", marginTop: 2 }}>→ {f.master_name} (в лицевой счёт)</div>}
                 {!f.active && <div style={{ fontSize: 10, color: "#A89070", marginTop: 2 }}>выключено</div>}
+                {f.accrued_by_hand != null && <div style={{ fontSize: 10, color: "#A89070", marginTop: 2 }}>начислено вручную в лицевом счёте: {fmt(f.accrued_by_hand)}</div>}
               </div>
               <div style={{ fontSize: 12, color: "#6B6355", paddingRight: 16, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontFamily: SANS }}>
                 {f.note || "—"}

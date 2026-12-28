@@ -93,6 +93,13 @@ def _allocated_ids() -> tuple[set, set, bool]:
                     except sqlite3.OperationalError as e:
                         if "no such column" not in str(e) and "no such table" not in str(e):
                             degraded = True
+            try:
+                # вторая и следующие оплаты одного обязательства в его поле не помещаются (28.12.2026)
+                for r in conn.execute("SELECT DISTINCT source, tx_id FROM creditor_payments"):
+                    (bank if r[0] == "bank" else zen).add(str(r[1]))
+            except sqlite3.OperationalError as e:
+                if "no such table" not in str(e):
+                    degraded = True
         finally:
             conn.close()
     except Exception:
@@ -499,6 +506,7 @@ def create_from_tx(body: FromTxIn):
     """Разнести транзакцию на 1..N заказов. N>1 — одна поездка на несколько заказов."""
     from routers.orders import EXPENSE_CATEGORIES, _check_extra
     from routers.general_expenses import PURPOSES, LEDGER_PURPOSES
+    from creditor_payments import record as record_payment
 
     if body.source not in ("bank", "zen"):
         raise HTTPException(status_code=400, detail="source must be bank|zen")
@@ -631,7 +639,7 @@ def create_from_tx(body: FromTxIn):
             # Гашение обязательства. Явный creditor_id из строки, иначе авто-поиск
             # открытого обязательства этого заказа с тем же подрядчиком (по имени)
             # или уже привязанного к этой транзакции.
-            cred = a.creditor_id
+            cred, paid_cred = a.creditor_id, None
             if cred:
                 # Строка гасит конкретное обязательство — двигаем paid и линкуем tx.
                 c = conn.execute("SELECT id, total, paid FROM creditors WHERE id = ? AND order_id = ?", (cred, oid)).fetchone()
@@ -650,6 +658,7 @@ def create_from_tx(body: FromTxIn):
                             WHERE id = ?""",
                         (new_paid, body.tx_id, new_paid, new_paid, new_paid, cred)
                     )
+                    paid_cred = cred
                 else:
                     cred = None  # чужое/несуществующее обязательство — не гасим
             if not cred:
@@ -670,6 +679,9 @@ def create_from_tx(body: FromTxIn):
                  # чужой id увёл бы траты в cost_fact допа другого заказа.
                  _check_extra(conn, oid, a.extra_id))
             )
+            if paid_cred:
+                # сколько эта строка прибавила обязательству — столько вернёт откат
+                record_payment(conn, paid_cred, body.source, body.tx_id, a.amount, eid)
             created.append(eid)
         # Разнесли по-настоящему → скрытие (если было) снимаем, как в payments.
         conn.execute(
@@ -756,9 +768,13 @@ def expenses_map():
 
 @router.delete("/groups/{group_id}")
 def delete_group(group_id: str):
-    """Откат всей разноски одной поездки/платежа."""
+    """Откат всей разноски одной поездки/платежа. Обязательства, которые она оплатила,
+    снова становятся долгом (creditor_payments.undo_expenses)."""
+    from creditor_payments import undo_expenses
     conn = get_production()
     try:
+        conn.execute("BEGIN IMMEDIATE")
+        returned = undo_expenses(conn, conn.execute("SELECT * FROM expenses WHERE group_id = ?", (group_id,)).fetchall())
         # Касса фондов: снять связанные движения, иначе после отката группы
         # в кассе остаются фантомные списания (образец — delete_expense).
         conn.execute(
@@ -768,6 +784,6 @@ def delete_group(group_id: str):
         conn.commit()
         if not cur.rowcount:
             raise HTTPException(status_code=404, detail="Not found")
-        return {"ok": True, "deleted": cur.rowcount}
+        return {"ok": True, "deleted": cur.rowcount, "obligations_returned": returned}
     finally:
         conn.close()

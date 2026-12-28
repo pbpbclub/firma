@@ -33,6 +33,7 @@ def gconn(conn, monkeypatch):
     monkeypatch.setattr(gen_mod, "get_production", lambda: wrapped)
     monkeypatch.setattr(orders_mod, "get_production", lambda: wrapped)
     db_mod.ensure_general_expenses_schema()
+    db_mod.ensure_creditor_payments_schema()
     return conn
 
 

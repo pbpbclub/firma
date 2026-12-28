@@ -4,10 +4,18 @@ from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel, EmailStr, Field
 from auth import (
     get_db, get_current_user, create_token, create_user, pwd_ctx,
-    create_service_token, SERVICE_AGENTS,
+    create_service_token, SERVICE_AGENTS, find_user,
 )
 
 router = APIRouter()
+
+
+def _guard_owner(target_email: str, current) -> None:
+    """Учёткой владельца распоряжается только он сам (28.12.2026). Роли мало: администраторов
+    двое, а сброс пароля, токен или тёзка по почте открывали личные финансы (privacy.py)."""
+    from privacy import is_owner
+    if is_owner(target_email) and not is_owner(current):
+        raise HTTPException(status_code=403, detail="Учёткой владельца распоряжается только сам владелец")
 
 
 class LoginRequest(BaseModel):
@@ -31,7 +39,7 @@ class ChangePasswordRequest(BaseModel):
 def login(body: LoginRequest):
     conn = get_db()
     try:
-        user = conn.execute("SELECT * FROM users WHERE email = ?", (body.email,)).fetchone()
+        user = find_user(conn, body.email)
         if not user or not pwd_ctx.verify(body.password, user["password_hash"]):
             raise HTTPException(status_code=401, detail="Неверный email или пароль")
         token = create_token(user["email"])
@@ -71,6 +79,7 @@ def list_users(current=Depends(get_current_user)):
 def add_user(body: CreateUserRequest, current=Depends(get_current_user)):
     if current["role"] != "admin":
         raise HTTPException(status_code=403, detail="Только для администратора")
+    _guard_owner(body.email, current)
     ok = create_user(body.email, body.name, body.password, body.role)
     if not ok:
         raise HTTPException(status_code=400, detail="Email уже занят")
@@ -91,9 +100,10 @@ def reset_password(user_id: int, body: ResetPasswordRequest, current=Depends(get
         raise HTTPException(status_code=400, detail="Пароль короче 8 символов")
     conn = get_db()
     try:
-        r = conn.execute("SELECT id FROM users WHERE id = ?", (user_id,)).fetchone()
+        r = conn.execute("SELECT id, email FROM users WHERE id = ?", (user_id,)).fetchone()
         if not r:
             raise HTTPException(status_code=404, detail="Пользователь не найден")
+        _guard_owner(r["email"], current)
         conn.execute("UPDATE users SET password_hash = ? WHERE id = ?",
                      (pwd_ctx.hash(body.new_password), user_id))
         conn.commit()
@@ -108,6 +118,9 @@ def delete_user(user_id: int, current=Depends(get_current_user)):
         raise HTTPException(status_code=403, detail="Только для администратора")
     conn = get_db()
     try:
+        r = conn.execute("SELECT email FROM users WHERE id = ?", (user_id,)).fetchone()
+        if r:
+            _guard_owner(r["email"], current)
         conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
         conn.commit()
         return {"ok": True}
@@ -176,13 +189,15 @@ def issue_service_token(body: ServiceTokenRequest, current=Depends(get_current_u
     if body.agent not in SERVICE_AGENTS:
         raise HTTPException(status_code=400,
                             detail=f"agent: одно из {', '.join(SERVICE_AGENTS)}")
+    _guard_owner(body.sub, current)
     conn = get_db()
     try:
-        if not conn.execute("SELECT 1 FROM users WHERE email = ?", (body.sub,)).fetchone():
+        user = find_user(conn, body.sub)
+        if not user:
             raise HTTPException(status_code=400, detail=f"Учётки {body.sub} нет в users")
     finally:
         conn.close()
-    return create_service_token(body.agent, body.sub, body.days, body.note,
+    return create_service_token(body.agent, user["email"], body.days, body.note,
                                 created_by=current["email"])
 
 
@@ -191,6 +206,9 @@ def revoke_service_token(jti: str, current=Depends(get_current_user)):
     _require_admin(current)
     conn = get_db()
     try:
+        t = conn.execute("SELECT sub FROM service_tokens WHERE jti = ?", (jti,)).fetchone()
+        if t:
+            _guard_owner(t["sub"], current)
         cur = conn.execute(
             "UPDATE service_tokens SET revoked_at = datetime('now'), revoked_by = ?"
             " WHERE jti = ? AND revoked_at IS NULL", (current["email"], jti))

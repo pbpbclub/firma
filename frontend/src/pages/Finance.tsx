@@ -4,6 +4,7 @@ import { Loading } from "../components/ui/Loading";
 import { QueryError } from "../components/ui/QueryError";
 import { EmptyState } from "../components/ui/EmptyState";
 import { financeApi, zenmoneyApi, ordersApi, paymentsApi, inboxApi } from "../api";
+import { errText } from "../components/closing/shared";
 import { PaymentAllocator, allocReady, allocPayload, type Alloc as PayAlloc } from "../components/money/PaymentAllocator";
 import { MagnifyingGlass, X, LinkSimple } from "@phosphor-icons/react";
 import { ColumnFilter, AmountFilter, PeriodFilter } from "../components/TableFilters";
@@ -76,12 +77,9 @@ function LinkCreditorModal({ tx, creditorByFinTx, onClose }: {
   });
 
   const link = useMutation({
-    mutationFn: ({ creditorId, txId }: { creditorId: string; txId: string | null }) => {
-      const patch: any = { finance_tx_id: txId };
-      if (txId !== null) patch.paid = tx.amount;
-      return financeApi.updateCreditor(creditorId, patch);
-    },
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["creditors-all"] }); onClose(); },
+    mutationFn: ({ creditorId, unlink }: { creditorId: string; unlink?: boolean }) =>
+      (unlink ? financeApi.unlinkCreditorTx : financeApi.linkCreditorTx)(creditorId, "bank", String(tx.id)),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["creditors-all"] }); qc.invalidateQueries({ queryKey: ["alloc-map"] }); onClose(); },
   });
 
   const currentCreditor = creditorByFinTx.get(String(tx.id));
@@ -108,6 +106,7 @@ function LinkCreditorModal({ tx, creditorByFinTx, onClose }: {
           </div>
         </div>
 
+        {link.isError && <div style={{ padding: "8px 20px", fontSize: 11, color: "#8B3A3A" }}>{errText(link.error)}</div>}
         {/* Already linked */}
         {currentCreditor && (
           <div style={{ padding: "8px 20px", background: "#F2FDF5", borderBottom: "1px solid #D0EDD8", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
@@ -116,7 +115,7 @@ function LinkCreditorModal({ tx, creditorByFinTx, onClose }: {
               Привязано: <strong>{currentCreditor.name}</strong>
             </div>
             <button type="button"
-              onClick={() => link.mutate({ creditorId: currentCreditor.id, txId: null })}
+              onClick={() => link.mutate({ creditorId: currentCreditor.id, unlink: true })}
               style={{ fontSize: 11, color: "#8B3A3A", background: "none", border: "none", cursor: "pointer", padding: 0 }}
             >Отвязать</button>
           </div>
@@ -137,7 +136,7 @@ function LinkCreditorModal({ tx, creditorByFinTx, onClose }: {
             const isLinked = currentCreditor?.id === c.id;
             return (
               <div key={c.id}
-                onClick={() => link.mutate({ creditorId: c.id, txId: String(tx.id) })}
+                onClick={() => link.mutate({ creditorId: c.id })}
                 style={{
                   display: "grid", gridTemplateColumns: "1fr 100px 80px",
                   padding: "9px 20px", borderBottom: "1px solid #F2EFE9", cursor: "pointer",
@@ -323,7 +322,7 @@ const FIN_GRID = "28px 110px 1fr 120px 120px 28px";
   const creditorByFinTx = useMemo(() => {
     const m = new Map<string, any>();
     for (const c of (allCreditors?.items ?? []) as any[]) {
-      if (c.finance_tx_id) m.set(String(c.finance_tx_id), c);
+      for (const t of c.linked_txs ?? []) if (t.source === "bank") m.set(String(t.tx_id), c);
     }
     return m;
   }, [allCreditors]);
@@ -363,6 +362,7 @@ const FIN_GRID = "28px 110px 1fr 120px 120px 28px";
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["alloc-map"] });
       qc.invalidateQueries({ queryKey: ["free-cash"] });
+      qc.invalidateQueries({ queryKey: ["creditors-all"] });
     },
   });
 

@@ -575,6 +575,31 @@ def ensure_fixed_obligations_schema():
         if "master_id" not in fo_cols:
             conn.execute("ALTER TABLE fixed_obligations ADD COLUMN master_id TEXT "
                          "REFERENCES masters(id) ON DELETE SET NULL")
+        if "accrue_from" not in fo_cols:
+            # YYYY-MM: раньше этого месяца не начислять — шаблон был выключен (28.12.2026)
+            conn.execute("ALTER TABLE fixed_obligations ADD COLUMN accrue_from TEXT")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def ensure_creditor_payments_schema():
+    """Какая операция сколько прибавила к creditors.paid (28.12.2026, см. creditor_payments.py)."""
+    conn = get_production()
+    try:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS creditor_payments (
+                id          TEXT PRIMARY KEY,
+                creditor_id TEXT NOT NULL,
+                source      TEXT NOT NULL CHECK (source IN ('bank', 'zen')),
+                tx_id       TEXT NOT NULL,
+                amount      REAL NOT NULL,
+                expense_id  TEXT,
+                created_at  TEXT DEFAULT (datetime('now'))
+            )""")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_creditor_payments_creditor ON creditor_payments(creditor_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_creditor_payments_tx ON creditor_payments(source, tx_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_creditor_payments_expense ON creditor_payments(expense_id)")
         conn.commit()
     finally:
         conn.close()

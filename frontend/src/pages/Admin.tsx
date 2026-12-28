@@ -2,6 +2,7 @@ import { useState, useRef, useCallback } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { UploadSimple, CheckCircle, WarningCircle, X, Plus, ArrowsClockwise } from "@phosphor-icons/react";
 import { adminApi, authApi, zenmoneyApi, payeeRulesApi, mastersApi, customersApi } from "../api";
+import { errText } from "../components/closing/shared";
 import { ConfirmModal } from "../components/ui/Modal";
 import { CostingRefsSection } from "../components/CostingRefsSection";
 import { useIsMobile, M } from "../components/ui/responsive";
@@ -318,6 +319,7 @@ function UsersSection() {
   // Сброс пароля: генерим здесь и показываем ОДИН раз — сервер хранит только hash
   const resetPwd = useMutation({
     mutationFn: ({ id, pwd }: { id: number; pwd: string }) => authApi.resetPassword(id, pwd),
+    onError: (e: any) => alert(errText(e, "Не удалось сбросить пароль")),
   });
   const [shownPwd, setShownPwd] = useState<{ id: number; pwd: string } | null>(null);
   const doReset = (u: any) => {
@@ -329,6 +331,7 @@ function UsersSection() {
   const deleteUser = useMutation({
     mutationFn: (id: number) => authApi.deleteUser(id),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["admin-users"] }),
+    onError: (e: any) => alert(errText(e, "Не удалось удалить")),
   });
 
   const inputStyle: React.CSSProperties = {

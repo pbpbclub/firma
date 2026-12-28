@@ -13,6 +13,7 @@ import { ObligationsConfirmModal } from "../components/order/ObligationsConfirmM
 import { Modal, ConfirmModal } from "../components/ui/Modal";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { ordersApi, customersApi, brandsApi, estimatesApi, financeApi, activitiesApi } from "../api";
+import { errText } from "../components/closing/shared";
 import { MagnifyingGlass, DotsThree, Plus, Files, CaretRight, Archive, ArrowCounterClockwise, CaretDown, X, Trash, UserCircle } from "@phosphor-icons/react";
 import { ColumnFilter, AmountFilter } from "../components/TableFilters";
 import { ProfitLadder, PlanFactDuel } from "../components/OrderFinance";
@@ -470,7 +471,7 @@ export default function OrdersV2() {
     onError: (e: any) => {
       setConfirmDelete(false);
       qc.invalidateQueries({ queryKey: ["orders-v2"] });
-      setBulkError("Не удалось удалить: " + (e?.response?.data?.detail || e?.message || "ошибка сервера"));
+      setBulkError("Не удалось удалить: " + errText(e));
     },
   });
   const [amountMin, setAmountMin] = useState("");

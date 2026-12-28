@@ -668,6 +668,20 @@ third_party`) и в `zenmoney.report/cashflow` (`third_party.own_legs`). API (re
   Партнёр, Накладные (иное — 400). `balances.we_owe` — только contractor+supplier;
   `partners_total`/`overhead_total` отдельными секциями.
 
+### 🔗 Оплату обязательства двигает только сервер (28.12.2026)
+
+- `creditors.paid` по операции меняет `backend/creditor_payments.py`, каждое движение — строка таблицы
+  `creditor_payments` (сколько прибавили, столько вернёт откат). `POST /finance/creditors/{id}/link-tx {source, tx_id,
+  amount?}` прибавляет, `…/unlink-tx {source, tx_id}` вычитает и открывает строку. Экран сумму НЕ присылает; `PATCH` с
+  tx-полем идёт тем же путём, `paid` рядом с ним игнорируется. Список операций — `linked_txs` в `GET /finance/creditors`.
+- Любое удаление, отвязка или разбивка расхода обязана звать `undo_expenses` / `expense_edited` / `expense_split`.
+  Снова открывается только закрытое оплатой (`paid_in_full`), прочие причины снимает их дверь.
+- `PUT /orders/{id}/expenses/{eid}`: неприсланное поле не меняется; отвязать от операции — явный `finance_tx_id: null`.
+- Постоянные начисляет `finance._accrue_fixed` по календарю: от начала шаблона (или первого учтённого месяца) до
+  текущего, мимо внесённых руками (`accrued_by_hand`) и месяцев простоя (`accrue_from`). `POST /fixed-obligations/accrue`.
+- `DELETE /orders/{id}` с деньгами — 409 `order_has_money` (предложить архив). Учёткой владельца (пароль, токены,
+  удаление, тёзка по почте) распоряжается только он — `users._guard_owner`; почта хранится строчными.
+
 ### ✅ Утверждение сметы: один гейт на все двери (24.08.2026)
 
 Сделать смету актуальной можно двумя ручками — `POST /sets/{id}/approve` и

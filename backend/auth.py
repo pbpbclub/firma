@@ -177,9 +177,24 @@ async def get_current_user(request: Request, email: str = Depends(verify_token))
     return dict(user)
 
 
+def norm_email(email) -> str:
+    """Почта хранится и сравнивается строчными: «Yuranek@…» — та же учётка, а не вторая."""
+    return (email or "").strip().lower()
+
+
+def find_user(conn, email: str):
+    """Учётка по почте без учёта регистра; точное совпадение главнее."""
+    rows = conn.execute("SELECT * FROM users").fetchall()
+    return (next((u for u in rows if u["email"] == email), None)
+            or next((u for u in rows if norm_email(u["email"]) == norm_email(email)), None))
+
+
 def create_user(email: str, name: str, password: str, role: str = "viewer"):
+    email = norm_email(email)
     conn = get_db()
     try:
+        if find_user(conn, email):
+            return False
         conn.execute(
             "INSERT INTO users (email, name, password_hash, role) VALUES (?, ?, ?, ?)",
             (email, name, pwd_ctx.hash(password), role),
