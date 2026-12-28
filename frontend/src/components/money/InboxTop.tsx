@@ -35,14 +35,14 @@ function bars(queue: any[]): Bar[] {
   return earlier.length ? [{ label: "раньше", sum: sumOf(earlier), count: earlier.length, old: true }, ...out] : out;
 }
 
-export function InboxTop({ rows, hinted, rest, picked, queue, partial, month, busy, disabled, onBulk, onShowOld }: {
+export function InboxTop({ rows, hinted, rest, picked, queue, partial, month, busy, disabled, hintsFailed, onBulk, onShowOld }: {
   rows: any[];                 // очередь на экране, без скрытых
   hinted: any[]; picked: number;
   rest: number;                // с подсказкой, но вместе не помещаются в строку сметы
   queue: any[] | null;         // вся очередь банка без отборов
   partial: boolean;            // показаны не все платежи
   month: { month: string; total: number; done: number; hidden?: number } | null;
-  busy: string; disabled: boolean;
+  busy: string; disabled: boolean; hintsFailed?: boolean;
   onBulk: () => void; onShowOld: () => void;
 }) {
   const isMobile = useIsMobile();
@@ -56,11 +56,11 @@ export function InboxTop({ rows, hinted, rest, picked, queue, partial, month, bu
         <div style={{ ...T.colLabel, color: "#6B6355" }}>Осталось разнести</div>
         <div style={{ ...T.hero, fontSize: isMobile ? 22 : 30, margin: "6px 0 4px" }}>{fmtMoney(sumOf(rows))}{partial && "+"}</div>
         <div style={{ fontSize: 13, color: "#6B6355", marginBottom: 14 }}>
-          Платежей: {rows.length}{partial && "+"}. {hinted.length ? `С готовой подсказкой: ${hinted.length}, на ${fmtMoney(sumOf(hinted))}` : "Готовых подсказок нет"}{rest > 0 && `. Ещё ${rest} проверь по одному: больше остатка строки сметы`}
+          Платежей: {rows.length}{partial && "+"}. {hinted.length ? `С готовой подсказкой: ${hinted.length}, на ${fmtMoney(sumOf(hinted))}` : hintsFailed ? "Подсказки не посчитались: разнеси вручную или обнови страницу" : "Готовых подсказок нет"}{rest > 0 && `. Ещё ${rest} проверь по одному: больше остатка строки сметы`}
         </div>
         <Button variant="primary" disabled={disabled || !hinted.length || !!busy} onClick={onBulk}
           style={{ fontSize: isMobile ? 14 : 13, justifyContent: "center", ...(isMobile ? { width: "100%" } : null) }}>
-          {busy || (picked ? `Разнести отмеченные: ${picked}` : hinted.length ? `Разнести с подсказкой: ${hinted.length}` : "Подсказок нет")}
+          {busy || (picked ? `Разнести отмеченные: ${picked}` : hinted.length ? `Разнести с подсказкой: ${hinted.length}` : hintsFailed ? "Подсказки недоступны" : "Подсказок нет")}
         </Button>
         {share != null && (
           <div style={{ marginTop: 16, maxWidth: 360 }}>

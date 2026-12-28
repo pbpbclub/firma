@@ -208,6 +208,66 @@ class TestОплатаПринятойРаботы:
         self.pay(unpaid[0], 9_000)
         assert self.state(work)[:2] == (0, 40_000)
 
+    def cash(self, c, *ids):
+        """Обе части заплачены из кассы: у каждой своё движение."""
+        from routers.orders import ExpenseIn, update_expense
+        c.execute("INSERT INTO funds (id, name, kind) SELECT 'f-c','Касса','cash' WHERE NOT EXISTS (SELECT 1 FROM funds WHERE kind='cash')")
+        c.commit()
+        for i in ids:
+            r = c.execute("SELECT * FROM expenses WHERE id=?", (i,)).fetchone()
+            update_expense("o-2", i, ExpenseIn(title=r["title"], amount=r["amount"], category="work", payment_source="cash_fund"))
+
+    def two_payments(self, c):
+        """Должны 15 000: заплатили 6 000, потом 9 000. Возвращает id обеих оплат."""
+        first = self.state(c)[2][0]
+        self.pay(first, 6_000)
+        second = self.state(c)[2][0]
+        self.pay(second, 9_000)
+        self.cash(c, first["expense_id"], second["expense_id"])
+        return first["expense_id"], second["expense_id"]
+
+    @pytest.mark.parametrize("with_group", [True, False])
+    @pytest.mark.parametrize("old_group", [False, True])
+    def test_удаление_одной_оплаты_не_трогает_другую(self, work, with_group, old_group):
+        """Ревью 28.12.2026: удаление ошибочных 9 000 стирало и настоящие 6 000. old_group —
+        строки, поделённые до правки: общая группа у них уже записана в базе."""
+        from routers.orders import delete_expense
+        one, two = self.two_payments(work)
+        if old_group:
+            work.execute("UPDATE expenses SET group_id='g-old' WHERE id IN (?,?)", (one, two)); work.commit()
+        assert delete_expense("o-2", two, with_group=with_group)["deleted"] == 1
+        assert self.state(work)[:2] == (9_000, 31_000)
+        assert [tuple(r) for r in work.execute("SELECT expense_id, amount FROM fund_transactions")] == [(one, 6_000)]
+
+    def test_вернуть_в_неоплаченные_сохраняет_себестоимость(self, work):
+        """Тот же запрос, что шлёт окно удаления: работа принята, денег не было."""
+        from routers.orders import ExpenseIn, update_expense
+        one, two = self.two_payments(work)
+        update_expense("o-2", two, ExpenseIn(title="Сборка", amount=9_000, category="work", settled_by="none",
+                                             payment_source=None, accountable_person_id=None))
+        balance, cost, unpaid = self.state(work)
+        assert (balance, cost, [u["amount"] for u in unpaid]) == (9_000, 40_000, [9_000])
+        assert [r["expense_id"] for r in work.execute("SELECT expense_id FROM fund_transactions")] == [one]
+
+    def test_деление_без_операции_группы_не_создаёт(self, work):
+        """Общая группа значит «части одной операции»: по ней откатывают целиком и отказывают в привязке."""
+        row = self.state(work)[2][0]
+        self.pay(row, 6_000)
+        assert not work.execute("SELECT 1 FROM expenses WHERE group_id IS NOT NULL").fetchone()
+
+    def test_части_одной_операции_удаляются_вместе(self, env):
+        from routers.orders import SplitIn, SplitPart, delete_expense, split_expense
+        env.execute("INSERT INTO expenses (id, order_id, title, amount, category, expense_date, source, finance_tx_id)"
+                    " VALUES ('e-b','o-2','Стекло',16636,'material','2026-10-28','bank','8718')")
+        env.commit()
+        split_expense("o-2", "e-b", SplitIn(parts=[SplitPart(amount=16_000, category="material"), SplitPart(amount=636, category="delivery")]))
+        # Чужая строка в той же группе, но без этой операции, остаётся
+        gid = env.execute("SELECT group_id FROM expenses WHERE id='e-b'").fetchone()[0]
+        env.execute("INSERT INTO expenses (id, order_id, title, amount, category, group_id) VALUES ('e-x','o-2','Другое',10,'other',?)", (gid,))
+        env.commit()
+        assert gid and delete_expense("o-2", "e-b", with_group=True)["deleted"] == 2
+        assert env.execute("SELECT 1 FROM expenses WHERE id='e-x'").fetchone()
+
     def test_карточка_заказа_отличает_принятое_от_оплаченного(self, work):
         from routers.orders import list_obligations
         o = list_obligations("o-2")["items"][0]
@@ -269,3 +329,56 @@ def test_строки_заказа_знают_свою_смету_и_остат�
     assert r["active_set"]["id"] == "s-new"
     assert (by["c-0"]["set_id"], by["c-7"]["set_id"], by["c-1"]["set_id"]) == ("s-old", "s-new", None)
     assert by["c-7"]["rest"] == 600 and by["c-0"]["rest"] == 0
+
+
+def test_принятая_строка_без_расхода_показывает_неоплаченное(env):
+    """Приняли 41 300, оплатили 17 300, расхода «ещё должны» нет: 24 000 не должны пропасть из вида."""
+    from routers.orders import list_obligations
+    env.execute("INSERT INTO masters (id, name, role) VALUES ('m-9','Андрей Тестов','Мастер')")
+    env.execute("INSERT INTO creditors (id, name, total, paid, status, closed_reason, order_id)"
+                " VALUES ('c-9','Андрей Тестов',41300,0,'closed','recognized','o-2')")
+    env.execute("INSERT INTO expenses (id, order_id, title, amount, category, expense_date, source, master_id, creditor_id)"
+                " VALUES ('e-9','o-2','Стекло',17300,'material','2026-11-01','manual','m-9','c-9')")
+    env.commit()
+    line = lambda: next(o for o in list_obligations("o-2")["items"] if o["creditor_id"] == "c-9")
+    assert (line()["rest"], line()["accepted_rest"]) == (0, 24_000)
+    env.execute("INSERT INTO expenses (id, order_id, title, amount, category, master_id, creditor_id, settled_by)"
+                " VALUES ('e-10','o-2','Остаток',24000,'material','m-9','c-9','none')"); env.commit()
+    assert (line()["settled"]["none"], line()["accepted_rest"]) == (24_000, 0)      # второй раз не считаем
+    env.execute("UPDATE creditors SET closed_reason='manual' WHERE id='c-9'"); env.execute("DELETE FROM expenses WHERE id='e-10'"); env.commit()
+    assert line()["accepted_rest"] == 0      # списали прикидку: долга нет
+
+
+def test_битая_дата_не_гасит_подсказки_у_всей_очереди(env):
+    env.execute("INSERT INTO expenses (id, order_id, title, amount, category, expense_date, source, finance_tx_id)"
+                " VALUES ('e-old','o-1','Стекло',100,'material','2026-10-27','bank','8717')")
+    env.execute("INSERT INTO expenses (id, order_id, title, amount, category, expense_date, source)"
+                " VALUES ('e-bad','o-1','Руками',777,'work','27.10.2026','manual')")
+    env.commit()
+    _tx(8721, "не дата", 500, "ООО Стекло Люкс")
+    r = _inbox(); by = {t["id"]: t for t in r["items"]}
+    assert by["8718"]["last_time"] and not r["hints_failed"]
+    assert by["8721"]["last_time"] is None
+    # Та же сумма, а день неизвестен: возможно, это она и есть — без подсказки
+    env.execute("UPDATE expenses SET amount=16636 WHERE id='e-bad'"); env.commit()
+    assert next(t for t in _inbox()["items"] if t["id"] == "8718")["last_time"] is None
+
+
+def test_сбой_подсказок_виден_в_журнале_и_на_экране(env, monkeypatch, caplog):
+    from routers import expenses as x
+    monkeypatch.setattr(x, "_last_time_hints", lambda items: 1 / 0)
+    r = _inbox()
+    assert r["items"] and r["hints_failed"] is True
+    assert "ZeroDivisionError" in caplog.text
+
+
+@pytest.mark.parametrize("kind", ["personal", "self"])
+def test_личное_и_перевод_себе_в_доле_месяца_не_разнесены(env, kind):
+    today = date.today().isoformat()
+    for i, a, n in ((9001, 3_000, "ООО А"), (9002, 1_000, "ООО Б"), (9003, 6_000, "Свой Получатель")):
+        _tx(i, today, a, n)
+    env.execute("INSERT INTO expenses (id, order_id, title, amount, category, expense_date, source, finance_tx_id)"
+                " VALUES ('e-m','o-1','А',3000,'material',?,'bank','9001')", (today,))
+    env.execute("INSERT INTO payee_rules (pattern, match_type, entity_type, display_name) VALUES ('свой получатель','exact',?,'Своё')", (kind,))
+    env.commit()
+    assert _inbox()["month"] == {"month": today[:7], "total": 4_000, "left": 1_000, "done": 3_000, "hidden": 6_000}

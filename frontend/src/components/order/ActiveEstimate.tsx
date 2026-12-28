@@ -53,7 +53,7 @@ function ExpenseLine({ e, act }: { e: any; act: ExpenseActions }) {
       </div>
       <div style={{ ...num, fontSize: 13, fontWeight: 600 }}>{fmtMoney(e.amount)}</div>
       <div style={{ display: "flex", gap: 2, alignItems: "center" }}>
-        {act.link && e.settled_by !== "none" && <Button size="sm" onClick={() => act.link!(e)} style={{ fontSize: 13 }}>Привязать</Button>}
+        {act.link && e.settled_by !== "none" && !e.extra_id && <Button size="sm" onClick={() => act.link!(e)} style={{ fontSize: 13 }}>Привязать</Button>}
         <IconButton icon={PencilSimple} title="Изменить расход" iconSize={14} onClick={() => act.edit(e)} />
         <IconButton icon={ArrowsSplit} title="Разбить на категории" iconSize={14} onClick={() => act.split(e)} />
         <IconButton icon={Trash} title="Удалить расход" tone="danger" iconSize={14} onClick={() => act.remove(e)} />
@@ -96,6 +96,8 @@ const owedOf = (o: any): number => o.settled?.none || 0;
 const Owed = ({ sum }: { sum: number }) => <span style={{ color: "#8B3A3A", whiteSpace: "nowrap" }}>не оплачено {fmtMoney(sum)}</span>;
 /** То же в узкой колонке «Осталось»: сумма, под ней подпись. */
 const OwedCell = ({ sum }: { sum: number }) => <span style={{ color: "#8B3A3A" }}>{fmtMoney(sum)}<span style={{ display: "block", fontSize: 11, fontWeight: 400, fontFamily: "inherit" }}>не оплачено</span></span>;
+/** Принято, а оплаты на эту часть в заказе не видно. Не «должны»: деньги могли уйти вне заказа. */
+const NoPayCell = ({ sum }: { sum: number }) => <span title="Работа принята, но оплаты на эту сумму в заказе нет. Сколько всего должны человеку, видно в «Мы должны».">{fmtMoney(sum)}<span style={{ display: "block", fontSize: 11, fontWeight: 400, fontFamily: "inherit", color: "#6B6355" }}>нет оплаты</span></span>;
 const DASH = <span style={{ color: "#C8C0B0" }}>—</span>;
 
 export function ActiveEstimate({ order, estimates, obligations, expenses, act, onLink, onExpense, onNewSet, creating, setActions, error }: {
@@ -122,7 +124,7 @@ export function ActiveEstimate({ order, estimates, obligations, expenses, act, o
   const approved = active?.status === "approved";
   const at = estimates.findIndex(s => s.id === activeId) + 1;
 
-  const rest = (o: any) => owedOf(o) > 0 && !(o.rest > 0) ? <OwedCell sum={owedOf(o)} /> : ["open", "partial"].includes(o.status)
+  const rest = (o: any) => owedOf(o) > 0 && !(o.rest > 0) ? <OwedCell sum={owedOf(o)} /> : o.accepted_rest > 1 ? <NoPayCell sum={o.accepted_rest} /> : ["open", "partial"].includes(o.status)
     ? (o.rest > 0 ? fmtMoney(o.rest) : <span style={{ color: "#4A7C59" }}>оплачено</span>)
     : o.paid > 0 && o.paid + 1 >= o.planned_amount || o.closed_reason === "paid_in_full"
       ? <span style={{ color: "#4A7C59" }}>оплачено</span>
@@ -136,7 +138,8 @@ export function ActiveEstimate({ order, estimates, obligations, expenses, act, o
       <Row key={o.creditor_id} title={o.title}
         sub={<>{o.divergence && actual ? <>по смете {o.planned_executor || "не назначен"}, делал <b style={{ fontWeight: 600, color: "#1A1A1A" }}>{actual}</b></> : o.planned_executor || actual || "исполнитель не назначен"}
           {o.set_id ? "" : ", внесено вручную"}{extra > 1 && <>. Ещё {fmtMoney(extra)} оплачено без расхода по этой строке</>}
-          {owedOf(o) > 0 && o.rest > 0 && <>. Принято, <Owed sum={owedOf(o)} /></>}</>}
+          {owedOf(o) > 0 && o.rest > 0 && <>. Принято, <Owed sum={owedOf(o)} /></>}
+          {owedOf(o) > 0 && o.accepted_rest > 1 && <>. Ещё на {fmtMoney(o.accepted_rest)} нет оплаты в заказе</>}</>}
         plan={fmtMoney(o.planned_amount)} paid={fmtMoney(o.paid - owedOf(o))} rest={rest(o)}>
         {mine.length ? mine.map(e => <ExpenseLine key={e.id} e={e} act={act} />)
           : <div style={{ fontSize: 11, color: "#6B6355", padding: "4px 0" }}>Расходов по этой строке нет.</div>}
@@ -148,6 +151,7 @@ export function ActiveEstimate({ order, estimates, obligations, expenses, act, o
   // итог не сошёлся бы с себестоимостью сметы.
   const inside = approved && lines.length ? Math.round(((order.plan_fact?.cost_plan_estimate ?? 0) - lines.filter(o => o.set_id).reduce((a, o) => a + o.planned_amount, 0)) * 100) / 100 : 0;
   const owed = lines.reduce((a, o) => a + owedOf(o), 0);
+  const noPay = lines.reduce((a, o) => a + (o.accepted_rest || 0), 0);
   const looseOwed = loose.reduce((a, e) => a + (e.settled_by === "none" ? e.amount : 0), 0);
   const looseSum = loose.reduce((a, e) => a + e.amount, 0) - looseOwed;
 
@@ -199,7 +203,7 @@ export function ActiveEstimate({ order, estimates, obligations, expenses, act, o
         <Row key={it.id} title={it.title} sub={it.quantity > 1 ? `${it.quantity} шт.` : undefined} plan={fmtMoney(it.cost_total)} paid={DASH} rest={DASH} />
       ))}
       {inside > 1 && <Row title="Без получателя" sub="внутренние работы и позиции одной суммой" plan={fmtMoney(inside)} paid={DASH} rest={DASH} />}
-      {lines.length > 0 && <Row total title="Итого по смете" sub={owed > 0 ? <>принято, <Owed sum={owed} /></> : undefined} plan={fmtMoney(sum("planned_amount") + Math.max(0, inside))} paid={fmtMoney(sum("paid") - owed)} rest={fmtMoney(sum("rest"))} />}
+      {lines.length > 0 && <Row total title="Итого по смете" sub={owed > 0 || noPay > 1 ? <>принято: {owed > 0 && <Owed sum={owed} />}{owed > 0 && noPay > 1 && ", "}{noPay > 1 && <span style={{ whiteSpace: "nowrap" }}>нет оплаты на {fmtMoney(noPay)}</span>}</> : undefined} plan={fmtMoney(sum("planned_amount") + Math.max(0, inside))} paid={fmtMoney(sum("paid") - owed)} rest={fmtMoney(sum("rest"))} />}
       {loose.length > 0 && (
         <Row title="Без строки сметы" sub={loose.length === 1 ? loose[0].title : `расходов: ${loose.length}. Входят в «Потрачено» сверх строк сметы`} plan={DASH} paid={fmtMoney(looseSum)} rest={looseOwed > 0 ? <OwedCell sum={looseOwed} /> : ""}>
           {loose.map(e => <ExpenseLine key={e.id} e={e} act={canLink && !pastIds.has(e.creditor_id) ? { ...act, link: onLink } : act} />)}

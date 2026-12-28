@@ -29,6 +29,8 @@ export function PriceBreakdown({ order, paidTotal }: { order: any; paidTotal: nu
     ...(done ? [] : [{ label: "Ещё потратить", value: rest, color: "#B8860B" }]),
     ...(pf.tax > 0 ? [{ label: "Налог", value: pf.tax, color: "#D0C8C0" }] : []),
   ];
+  // Сдан, а расходов внесено меньше плана: возможно, внесли не всё, и прибыль показана больше настоящей.
+  const entered = done && pf.cost_coverage != null && pf.cost_coverage < 0.995 ? Math.floor(pf.cost_coverage * 100) : null;
   const cash = pf.cash_collected_vs_cost ?? 0;
   const debt = order.debt ?? 0;
   return (
@@ -50,6 +52,8 @@ export function PriceBreakdown({ order, paidTotal }: { order: any; paidTotal: nu
           <div style={{ ...num, fontSize: 20, fontWeight: 700, color: net >= 0 ? "#4A7C59" : "#8B3A3A", marginTop: 2 }}>{fmtMoney(net)}</div>
         </div>
       </div>
+      {entered != null && <div style={{ fontSize: 13, color: "#1A1A1A", background: "#FFF8F5", padding: "8px 10px", marginTop: 12 }}>
+        Внесено <b style={{ ...num, fontWeight: 600 }}>{entered} %</b> расходов от плана. Если внесли не всё, прибыль на деле меньше.</div>}
       {order.plan_source === "draft" && <div style={{ fontSize: 11, color: "#6B6355", marginTop: 8 }}>По черновику сметы: с клиентом ещё не согласовано.</div>}
 
       <div style={{ display: "flex", justifyContent: "space-between", gap: 12, fontSize: 13, marginTop: 20, marginBottom: 8, flexWrap: "wrap" }}>

@@ -5,6 +5,7 @@
 производный признак: id транзакции встречается в expenses / creditors / zm_links.
 Три разных файла БД, ATTACH в проекте не используется → анти-джойн делаем в Python.
 """
+import logging
 import sqlite3
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -150,6 +151,14 @@ def _dismissed_out_map(source: str) -> dict:
         conn.close()
 
 
+def _day(s) -> Optional[date]:
+    """День из строки базы; битая или пустая дата — None, а не сбой всей очереди."""
+    try:
+        return date.fromisoformat((s or "")[:10])
+    except ValueError:
+        return None
+
+
 def _last_time_hints(items: list) -> dict:
     """«Как в прошлый раз»: куда разнесли предыдущий платёж этому же получателю.
 
@@ -189,7 +198,7 @@ def _last_time_hints(items: list) -> dict:
         last = {}
         for t in items:
             txs = {i: rows for i, rows in parts.get((t["counterparty"] or "").strip().casefold(), {}).items()
-                   if who[i][1][:10] <= (t["date"] or "")[:10]}
+                   if _day(t["date"]) and _day(who[i][1]) and _day(who[i][1]) <= _day(t["date"])}
             if not txs:
                 continue
             rows = txs[max(txs, key=lambda i: (who[i][1], int(i) if i.isdigit() else 0))]
@@ -209,9 +218,9 @@ def _last_time_hints(items: list) -> dict:
                    AND order_id IN ({','.join('?' * len(orders))})""", orders)]
 
         def same_payment(oid, t) -> bool:
-            day = date.fromisoformat(t["date"][:10])
-            return any(e["order_id"] == oid and abs((e["amount"] or 0) - t["amount"]) <= 1 and e["day"]
-                       and abs((date.fromisoformat(e["day"]) - day).days) <= 14 for e in by_hand)
+            # День у внесённого руками не читается — считаем, что это может быть та же оплата.
+            return any(e["order_id"] == oid and abs((e["amount"] or 0) - t["amount"]) <= 1
+                       and (not _day(e["day"]) or abs((_day(e["day"]) - _day(t["date"])).days) <= 14) for e in by_hand)
 
         names = {r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM masters")}
         out = {}
@@ -416,13 +425,14 @@ def inbox(
         finally:
             conn.close()
 
-    month = None
+    month, hints_failed = None, False
     if source == "bank" and transaction_id is None:
-        # Подсказки — удобство: их сбой не должен ронять саму разноску.
+        # Подсказки — удобство: их сбой не должен ронять саму разноску, но виден в журнале и на экране.
         try:
             hints = _last_time_hints([t for t in out if not t["dismissed_reason"]]) if not degraded else {}
         except Exception:
-            hints = {}
+            logging.getLogger(__name__).exception("Разноска: подсказки «как в прошлый раз» не посчитались")
+            hints, hints_failed = {}, True
         for t in out:
             t["last_time"] = hints.get(t["id"])
         # «Месяц разнесён на N %» — по тому же набору списаний, что и очередь (без
@@ -446,7 +456,7 @@ def inbox(
     # degraded: набор «уже разнесённых» неполный — часть строк может быть
     # ложно-свежей. UI обязан показать предупреждение вместо тихого списка.
     return {"items": out, "count": len(out), "truncated": truncated, "source": source,
-            "degraded": degraded, "month": month}
+            "degraded": degraded, "month": month, "hints_failed": hints_failed}
 
 
 class LinkZenExpense(BaseModel):

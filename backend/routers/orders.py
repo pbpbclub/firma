@@ -2845,6 +2845,9 @@ def list_obligations(order_id: str):
                 "set_id": set_of.get(c["id"]),
                 "closed_reason": c["closed_reason"],
                 "rest": effective_debt(c, cov.get(c["id"], {})) if c["status"] in ("open", "partial") else 0,
+                # Работа принята, а оплаты в заказе на эту часть не видно (и расхода «ещё
+                # должны» на неё нет). Общий долг человеку — в лицевом счёте, не здесь.
+                "accepted_rest": effective_debt(c, cov.get(c["id"], {})) if c["closed_reason"] == "recognized" else 0,
             })
         # Активная смета — чтобы разноска могла предложить «Утвердить смету», когда
         # обязательств ещё нет (черновик). Гейт сохраняется: creditors создаёт только approve.
@@ -2964,7 +2967,8 @@ class SplitIn(BaseModel):
 def split_expense(order_id: str, expense_id: str, body: SplitIn):
     """Детализация: разбить один расход на несколько категорий (материалы/работы/…).
     Первая часть остаётся в исходной строке (id, ссылки целы — инвариант
-    «одна оплата = один факт» не ломается), остальные — сиблинги с общим group_id.
+    «одна оплата = один факт» не ломается), остальные — сиблинги; общий group_id — только у
+    частей банковской операции.
     creditor_id, extra_id и tx-ссылки копируются на КАЖДУЮ часть (паттерн from-tx:
     несколько строк одной транзакции), иначе привязка теряется у сиблингов:
     обязательство недосчитает факт (list_obligations), а расход по допу вернётся
@@ -2997,7 +3001,10 @@ def split_expense(order_id: str, expense_id: str, body: SplitIn):
                 detail=f"Сумма частей {total:.2f} не сходится с расходом {r['amount']:.2f}")
         from creditor_payments import adopt_legacy, expense_split
         adopt_legacy(conn, r)
-        group_id = r["group_id"] or str(uuid4())
+        # Группа — части ОДНОЙ операции: по ней откатывают целиком и отказывают в привязке к
+        # выписке. Нет операции — нет группы, иначе оплаты принятой работы в разные дни
+        # слипались, и удаление одной стирало остальные (28.12.2026).
+        group_id = r["group_id"] or (str(uuid4()) if r["finance_tx_id"] or r["zenmoney_tx_id"] else None)
         first = body.parts[0]
         first_title = (first.title or "").strip() or r["title"]
         if first.purpose:
@@ -3058,7 +3065,9 @@ def split_expense(order_id: str, expense_id: str, body: SplitIn):
 
 @router.delete("/{order_id}/expenses/{expense_id}")
 def delete_expense(order_id: str, expense_id: str, with_group: bool = False):
-    """with_group=true удаляет всю группу разноски (одна поездка на несколько заказов).
+    """with_group=true удаляет всю разноску одной операции (одна поездка на несколько заказов).
+    Группа без операции в выписке — просто поделённая строка: удаляется только она сама,
+    соседние могут быть другими, настоящими оплатами.
     Оплаченное этим расходом обязательство снова становится долгом."""
     from creditor_payments import undo_expenses
     conn = get_production()
@@ -3070,17 +3079,15 @@ def delete_expense(order_id: str, expense_id: str, with_group: bool = False):
         ).fetchone()
         if not r:
             raise HTTPException(status_code=404, detail="Not found")
-        if with_group and r["group_id"]:
-            group = conn.execute("SELECT * FROM expenses WHERE group_id = ?", (r["group_id"],)).fetchall()
-            ids = [x["id"] for x in group]
-            returned = undo_expenses(conn, group)
-            cur = conn.execute("DELETE FROM expenses WHERE group_id = ?", (r["group_id"],))
-            deleted = cur.rowcount
-        else:
-            ids = [expense_id]
-            returned = undo_expenses(conn, [r])
-            conn.execute("DELETE FROM expenses WHERE id = ?", (expense_id,))
-            deleted = 1
+        group = [r]
+        if with_group and r["group_id"] and (r["finance_tx_id"] or r["zenmoney_tx_id"]):
+            group = conn.execute(
+                "SELECT * FROM expenses WHERE group_id = ? AND finance_tx_id IS ? AND zenmoney_tx_id IS ?",
+                (r["group_id"], r["finance_tx_id"], r["zenmoney_tx_id"])).fetchall()
+        ids = [x["id"] for x in group]
+        returned = undo_expenses(conn, group)
+        conn.executemany("DELETE FROM expenses WHERE id = ?", [(x,) for x in ids])
+        deleted = len(ids)
         # Подчистить связанные движения кассы (наличные расходы).
         for x in ids:
             conn.execute("DELETE FROM fund_transactions WHERE expense_id = ?", (x,))

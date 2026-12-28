@@ -942,7 +942,7 @@ export default function ExpensesInbox() {
       <div style={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
       {source === "bank" && !isLoading && active.length > 0 && (
         <InboxTop rows={active} hinted={ready} rest={bulk.length - ready.length} picked={chosen.length ? ready.length : 0} partial={truncated || !!full?.truncated}
-          queue={full && !full.degraded ? full.items : null} month={hasFilters ? null : data?.month ?? null} busy={busy} disabled={degraded}
+          queue={full && !full.degraded ? full.items : null} month={hasFilters ? null : data?.month ?? null} busy={busy} disabled={degraded} hintsFailed={!!data?.hints_failed}
           onBulk={() => spread(ready)}
           onShowOld={() => { clearFilters(); setShowDismissed(false); setOldOpen(true); setTimeout(() => oldRef.current?.scrollIntoView({ block: "start", behavior: "smooth" }), 50); }} />
       )}

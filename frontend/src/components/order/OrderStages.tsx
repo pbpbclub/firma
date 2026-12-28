@@ -38,7 +38,9 @@ export function OrderStages({ order, estimates }: { order: any; estimates: any[]
   const pays = [...(order.payments ?? [])].sort((a, b) => String(a.paid_at).localeCompare(String(b.paid_at)));
   const working = status === "in_production", finished = status === "completed";
   const started = toStatus("В производстве");
-  const paidOff = !(order.debt > 0) || !!order.settled_at;
+  // Цены нет — долг ноль, но это не «оплачено целиком»: рассчитываться ещё не за что.
+  const priced = (order.plan_fact?.revenue ?? order.price_plan ?? 0) > 0;
+  const paidOff = !!order.settled_at || (priced && !(order.debt > 0));
   const due = finished ? null : dueText(order.deadline);
 
   const stages = [
@@ -46,7 +48,7 @@ export function OrderStages({ order, estimates }: { order: any; estimates: any[]
     { label: pays.length ? "Первая оплата" : "Оплата", done: pays.length > 0, sub: pays.length ? thisYear(pays[0].paid_at) : "не поступала" },
     { label: "В производстве", done: finished, sub: (working || finished) && started ? `с ${thisYear(started)}` : "" },
     { label: finished ? "Завершён" : "Сдать", done: finished, sub: finished ? thisYear(toStatus("Завершён")) : order.deadline ? thisYear(order.deadline) : "срок не указан" },
-    { label: "Расчёты с клиентом", done: finished && paidOff, sub: paidOff ? (order.settled_at ? "закрыты" : "оплачено целиком") : "ждём доплату" },
+    { label: "Расчёты с клиентом", done: finished && paidOff, sub: paidOff ? (order.settled_at ? "закрыты" : "оплачено целиком") : !priced ? "цены ещё нет" : pays.length ? "ждём доплату" : "ждём оплату" },
   ];
   const now = finished ? (stages[4].done ? -1 : 4) : working ? 2 : stages.findIndex(s => !s.done);
 

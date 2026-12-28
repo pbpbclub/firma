@@ -24,6 +24,7 @@ import { ProfitLadder, PlanFactDuel } from "../components/OrderFinance";
 import { TransitPanel } from "../components/order/TransitPanel";
 import { OrderStages } from "../components/order/OrderStages";
 import { PriceBreakdown } from "../components/order/PriceBreakdown";
+import { RemoveExpenseModal, isTxGroup } from "../components/order/RemoveExpenseModal";
 import { ActiveEstimate } from "../components/order/ActiveEstimate";
 import { LinkExpenseModal, fitsLine } from "../components/order/LinkExpenseModal";
 import { DraftModal } from "../components/closing/DraftModal";
@@ -344,6 +345,7 @@ export default function OrderDetail() {
     qc.invalidateQueries({ queryKey: ["order-detail", id] });
     qc.invalidateQueries({ queryKey: ["orders-v2"] });
     qc.invalidateQueries({ queryKey: ["orders-plan-fact-summary"] });
+    qc.invalidateQueries({ queryKey: ["ledger-balances"] });
     qc.invalidateQueries({ queryKey: ["creditors"] });       // откат и правка расхода возвращают долг
   };
 
@@ -355,7 +357,7 @@ export default function OrderDetail() {
   });
 
   const removeExpense = useMutation({
-    mutationFn: (e: any) => expensesApi.delete(id!, e.id, !!e.group_id),
+    mutationFn: (e: any) => expensesApi.delete(id!, e.id, isTxGroup(e)),
     onSuccess: () => { invalidateFact(); setDelExpense(null); },
   });
 
@@ -526,6 +528,8 @@ export default function OrderDetail() {
   const cover = coverage?.items?.[0];
   // Документы просим, когда деньги клиента уже есть, а бумаг на них нет.
   const needsDocs = !!cover?.needs_docs && !(cover.closed > 0) && paidTotal > 0 && ["in_production", "completed"].includes(order?.status);
+  const owes = (order?.debt ?? 0) > 0 && !order?.settled_at && !order?.debt_hold;
+  const owesNow = (order?.debt ?? 0) > 0 && !order?.settled_at && ["in_production", "completed", "awaiting_payment"].includes(order?.status);
   const refreshOrder = () => {
     qc.invalidateQueries({ queryKey: ["order-detail", id] });
     qc.invalidateQueries({ queryKey: ["order-timeline"] });
@@ -669,14 +673,10 @@ export default function OrderDetail() {
         )}
 
         {delExpense && (
-          <ConfirmModal
-            message={delExpense.group_id
-              ? `Удалить расход «${delExpense.title}»? Он входит в разноску на несколько заказов — удалится вся группа.`
-              : `Удалить расход «${delExpense.title}» на ${fmtMoney(delExpense.amount)}? Факт и маржа пересчитаются.`}
-            confirmLabel={removeExpense.isPending ? "Удаляем..." : "Удалить"}
-            onConfirm={() => removeExpense.mutate(delExpense)}
-            onCancel={() => setDelExpense(null)}
-          />
+          <RemoveExpenseModal orderId={id!} expense={delExpense} deleting={removeExpense.isPending} error={removeExpense.error}
+            onDelete={() => removeExpense.mutate(delExpense)}
+            onReturned={() => { invalidateFact(); setDelExpense(null); }}
+            onClose={() => { removeExpense.reset(); setDelExpense(null); }} />
         )}
       </div>
 
@@ -723,7 +723,8 @@ export default function OrderDetail() {
               const debt = order.debt ?? 0;
               const last = [...(order.payments ?? [])].sort((a: any, b: any) => String(b.paid_at).localeCompare(String(a.paid_at)))[0];
               if (order.status === "cancelled") return main("Заказ отменён", words("Делать нечего"), "Если заказ вернулся, поменяй статус.");
-              if (!order.plan_fact?.has_estimate) return main("С чего начать", words("Сметы ещё нет"), "Без неё не посчитать ни цену, ни прибыль.",
+              // Заказ уже в работе или сдан, а клиент должен: деньги важнее сметы, она уходит в дела ниже.
+              if (!order.plan_fact?.has_estimate && !owesNow) return main("С чего начать", words("Сметы ещё нет"), "Без неё не посчитать ни цену, ни прибыль.",
                 <Button variant="primary" onClick={() => addEstimateMutation.mutate()} disabled={addEstimateMutation.isPending}>Создать смету</Button>);
               if (order.awaiting_paid_signal) return main("Оплата пришла", fmtMoney(paidTotal), "Можно запускать заказ в работу.",
                 <Button variant="primary" disabled={setStatusMutation.isPending} onClick={() => setStatusMutation.mutate("in_production")}>В производство</Button>);
@@ -739,6 +740,9 @@ export default function OrderDetail() {
                 <CompleteOrderButton orderId={id!} size="md" />);
               return main("Клиент рассчитался", words(order.status === "completed" ? "Всё закрыто" : "Долга нет"), last ? `Последний платёж был ${fmtDate(last.paid_at, false)}` : "Платежей нет");
             })()}
+            {!order.plan_fact?.has_estimate && order.status !== "cancelled" && (owesNow
+              ? <Todo text="Сметы ещё нет" action={<Button size="sm" style={{ fontSize: 13 }} onClick={() => addEstimateMutation.mutate()} disabled={addEstimateMutation.isPending}>Создать смету</Button>} />
+              : owes && <Todo text={<>Клиент ещё не заплатил <b style={{ fontWeight: 600, whiteSpace: "nowrap" }}>{fmtMoney(order.debt)}</b></>} action={<Button size="sm" style={{ fontSize: 13 }} onClick={() => setPayModal(true)}>Записать платёж</Button>} />)}
             {activeDraft && paidTotal > 0 && <Todo text="Смета не согласована" action={<Button size="sm" style={{ fontSize: 13 }} disabled={approveSet.isPending} onClick={() => approveSet.mutate(activeDraft.id)}>Согласовать</Button>} />}
             {order.awaiting_hint && <Todo text="Счёт есть, оплат нет" action={<Button size="sm" style={{ fontSize: 13 }} disabled={setStatusMutation.isPending} onClick={() => setStatusMutation.mutate("awaiting_payment")}>Пометить «Ждёт оплаты»</Button>} />}
             {order.done_open_rest_unknown && <Todo text="Остаток по строкам сметы посчитать не удалось. Проверь его до завершения заказа" />}
