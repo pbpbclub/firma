@@ -223,6 +223,13 @@ def _last_time_hints(items: list) -> dict:
                        and (not _day(e["day"]) or abs((_day(e["day"]) - _day(t["date"])).days) <= 14) for e in by_hand)
 
         names = {r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM masters")}
+        # Обязательства и названия строк сметы — пачкой, не запросом на каждую операцию
+        cids = list({e["creditor_id"] for e in last.values() if e["creditor_id"]})
+        creds = {r["id"]: r for r in conn.execute(
+            f"SELECT * FROM creditors WHERE status IN ('open','partial') AND id IN ({','.join('?' * len(cids))})", cids)}
+        lids = list({c["estimate_line_id"] for c in creds.values() if c["estimate_line_id"]})
+        titles = {r["id"]: r["title"] for r in conn.execute(
+            f"SELECT id, title FROM estimate_lines WHERE id IN ({','.join('?' * len(lids))})", lids)}
         out = {}
         for t in items:
             e = last.get(t["id"])
@@ -233,17 +240,14 @@ def _last_time_hints(items: list) -> dict:
             if (rule and was and rule != was) or (not master and t.get("master_suggested")) \
                     or (master and (e["order_id"], master) in owed) or same_payment(e["order_id"], t):
                 continue
-            c = conn.execute("SELECT * FROM creditors WHERE id = ? AND status IN ('open','partial')",
-                             (e["creditor_id"],)).fetchone() if e["creditor_id"] else None
+            c = creds.get(e["creditor_id"])
             rest = effective_debt(c, cov.get(c["id"], {})) if c else 0
             line = c if c and rest + 0.01 >= t["amount"] else None
-            title = conn.execute("SELECT title FROM estimate_lines WHERE id = ?",
-                                 (line["estimate_line_id"],)).fetchone() if line and line["estimate_line_id"] else None
             out[t["id"]] = {"order_id": e["order_id"], "order_title": e["title"], "category": e["category"],
                             "master_id": master, "supplier": e["supplier"] if was or not rule else names.get(rule),
                             "creditor_id": line["id"] if line else None,
                             "line_rest": round(rest, 2) if line else None,
-                            "line_title": (title["title"] if title else line["name"]) if line else None}
+                            "line_title": titles.get(line["estimate_line_id"], line["name"]) if line else None}
         return out
     finally:
         conn.close()
