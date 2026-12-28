@@ -9,9 +9,7 @@
  * (ops.py subject order:N) — отдельный заход, чтение Supabase из веб-бэка
  * требует своего разговора про надёжность.
  */
-import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { CaretRight } from "@phosphor-icons/react";
 import { ordersApi } from "../../api";
 import { MONO } from "../ui/Num";
 
@@ -39,24 +37,13 @@ const ACTION_COLORS: Record<string, string> = {
 };
 
 export function OrderTimeline({ orderId }: { orderId: string }) {
-  const [open, setOpen] = useState(false);
   const { data, isLoading } = useQuery({
     queryKey: ["order-timeline", orderId],
     queryFn: () => ordersApi.timeline(orderId),
-    enabled: open,
   });
   const items: any[] = data?.items ?? [];
 
   return (
-    <div style={{ marginTop: 20, paddingTop: 16, borderTop: "1px solid #EDEBE6" }}>
-      <div
-        onClick={() => setOpen(v => !v)}
-        style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer", userSelect: "none" }}
-      >
-        <CaretRight size={11} style={{ color: "#A89070", transform: open ? "rotate(90deg)" : "none", transition: "transform 0.15s" }} />
-        <span style={{ fontSize: 11, color: "#A89070", letterSpacing: "0.06em" }}>ИСТОРИЯ</span>
-      </div>
-      {open && (
         <div style={{ marginTop: 10 }}>
           {isLoading ? (
             <div style={{ fontSize: 11, color: "#C8C0B0", padding: "6px 0" }}>Загружаем…</div>
@@ -88,7 +75,5 @@ export function OrderTimeline({ orderId }: { orderId: string }) {
             ))
           )}
         </div>
-      )}
-    </div>
   );
 }

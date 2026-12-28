@@ -58,7 +58,7 @@ export const ordersApi = {
   card: (id: string) =>
     api.post(`/orders/${id}/card`, {}, { responseType: "blob" }).then((r) => r.data),
   // Лента «что происходило с заказом» — из журнала изменений (audit_log)
-  timeline: (id: string) => api.get(`/orders/${id}/timeline`).then((r) => r.data),
+  timeline: (id: string) => api.get(`/orders/${id}/timeline`, { params: { limit: 200 } }).then((r) => r.data),
   // «Молчат»: просчёты без движения (правило фин-агента, 14/30/60 дней)
   silent: () => api.get("/orders/silent").then((r) => r.data),
   estimate: (id: string) => api.get(`/orders/${id}/estimate`).then((r) => r.data),
@@ -280,6 +280,10 @@ export const generalExpensesApi = {
 };
 
 export const inboxApi = {
+  // Привязать расходы заказа к строкам сметы: сервер сверяет, что факт и сальдо не сдвинулись.
+  // Сначала dry_run — вернёт preview_key, без него запись не примет.
+  linkObligations: (data: { order_id: string; links: { creditor_id: string; expense_ids: string[] }[]; dry_run?: boolean; preview_key?: string }) =>
+    api.post("/expenses/link-obligations", data).then((r) => r.data),
   list: (params: Record<string, string | number>) =>
     api.get("/expenses/inbox", { params }).then((r) => r.data),
   fromTx: (data: {

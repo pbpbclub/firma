@@ -1027,6 +1027,8 @@ def _plan_fact(conn, oid: str, cost_plan: float, paid_total: float, price_plan: 
         "net_plan": round(gross_plan - tax, 2),
         "gross_forecast": gross_forecast,
         "net_forecast": round(gross_forecast - tax, 2),
+        # Итог закрытого заказа: прогноз там бессмыслен, прибыль считается фактом.
+        "net_fact": round(m["revenue"] - cost_fact - tax, 2),
         # Не маржа, а касса: сколько денег пришло минус сколько потрачено.
         # Полезно для кассового разрыва, но прибылью это называть нельзя.
         "cash_collected_vs_cost": round(paid_total - cost_fact, 2),
@@ -1099,7 +1101,7 @@ def plan_fact_summary(scope: str = Query("active", description="active | complet
                 "plan_unbroken": pf["plan_unbroken"],
                 # Итог закрытого заказа: у него прогноз бессмыслен, нужна факт-чистая —
                 # ровно то же выражение, что в _order_delta для completed.
-                "net_fact": round(pf["revenue"] - pf["cost_fact"] - pf["tax"], 2),
+                "net_fact": pf["net_fact"],
                 # Касса, а не маржа: сколько пришло минус сколько потрачено. Считалось
                 # в _plan_fact с самого начала и никуда не выводилось.
                 "cash_collected_vs_cost": pf["cash_collected_vs_cost"],
@@ -2786,6 +2788,16 @@ def list_obligations(order_id: str):
             k = e["settled_by"] or "cash"
             f["settled"][k] = round(f["settled"].get(k, 0) + (e["amount"] or 0), 2)
 
+        # Остаток строки — та же формула, что в «Осталось потратить» (obligations):
+        # видит и оплату, привязанную к обязательству операцией без расхода.
+        from obligations import coverage, effective_debt
+        cov = coverage(conn, [oid])
+        set_of = {r["cid"]: r["set_id"] for r in conn.execute(
+            """SELECT c.id AS cid, ei.set_id FROM creditors c
+                 LEFT JOIN estimate_lines el ON el.id = c.estimate_line_id
+                 JOIN estimate_items ei ON ei.id = COALESCE(el.item_id, c.estimate_item_id)
+                WHERE c.order_id = ?""", (oid,))}
+
         out = []
         for c in creds:
             line = None
@@ -2828,6 +2840,11 @@ def list_obligations(order_id: str):
                 "divergence": exec_divergence or sum_divergence,
                 # {вид закрытия: сумма} — «чем закрыто» в карточке обязательства.
                 "settled": f.get("settled") or {},
+                # Из какой сметы строка (NULL — внесена руками): карточка показывает
+                # только строки действующей, прежние версии — свёрнуто (28.12.2026).
+                "set_id": set_of.get(c["id"]),
+                "closed_reason": c["closed_reason"],
+                "rest": effective_debt(c, cov.get(c["id"], {})) if c["status"] in ("open", "partial") else 0,
             })
         # Активная смета — чтобы разноска могла предложить «Утвердить смету», когда
         # обязательств ещё нет (черновик). Гейт сохраняется: creditors создаёт только approve.

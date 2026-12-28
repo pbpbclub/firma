@@ -300,6 +300,43 @@ def _build_entries(creditors: list[dict], expenses: list[dict], manual: list[dic
     return out
 
 
+def _open_accruals(entries: list[dict]) -> list[dict]:
+    """Из чего сложился долг мастеру: непокрытые начисления, от старых к новым.
+
+    Сальдо НЕ пересчитывает, только раскладывает: сумма `rest` равна положительному
+    сальдо той же ленты. Выплата гасит сначала начисления своего заказа, остаток —
+    самые старые. «Ждёт с» — дата первого непокрытого: срок оплаты обязательства, а
+    без срока — день, когда строка появилась (28.12.2026, экран «Мы должны»)."""
+    due = sorted((dict(e, rest=e["effect"]) for e in entries if e["effect"] > 0),
+                 key=lambda e: e["date"] or "")
+    left: dict = {}
+    for e in entries:
+        if e["effect"] < 0:
+            left[e.get("order_id")] = left.get(e.get("order_id"), 0) - e["effect"]
+
+    def eat(rows, money):
+        for r in rows:
+            take = min(r["rest"], money)
+            r["rest"] = round(r["rest"] - take, 2)
+            money = round(money - take, 2)
+        return money
+
+    spare = sum(eat([r for r in due if r.get("order_id") == oid], money) if oid else money
+                for oid, money in left.items())
+    eat(due, spare)
+    out: dict = {}
+    for r in due:
+        if r["rest"] <= 0.01:
+            continue
+        o = out.setdefault(r.get("order_id") or f"_{r['ref_id']}", {
+            "order_id": r.get("order_id"), "order_number": r.get("order_number"),
+            "title": r.get("order_title") or r["title"], "date": r["date"], "rest": 0, "plan": 0})
+        o["rest"] = round(o["rest"] + r["rest"], 2)
+        if r.get("plan"):       # план открытой строки сметы, с мастером не сверен
+            o["plan"] = round(o["plan"] + r["rest"], 2)
+    return list(out.values())
+
+
 def _totals(entries: list[dict]) -> dict:
     def s(*kinds):
         return round(sum(e["amount"] for e in entries if e["kind"] in kinds), 2)
@@ -390,7 +427,8 @@ def balances(date_to: Optional[str] = None,
                 continue
             rows.append({**{k: m[k] for k in ("id", "name", "role", "status")},
                          "master_id": m["id"], "kind": _role_kind(m.get("role")),
-                         **t, "entries_count": len(entries)})
+                         **t, "entries_count": len(entries),
+                         "open_accruals": _open_accruals(entries) if t["state"] == "we_owe" else []})
     finally:
         conn.close()
     rows.sort(key=lambda r: -abs(r["balance"]))

@@ -1,9 +1,10 @@
-// Карточка заказа. Ось: сводка деньгами → ПЛАН (смета, резерв) → ФАКТ (расходы,
-// платежи, исполнители) → ИТОГ (план-факт и лестница прибыли). Ось видна всегда:
-// без сметы — CTA создать, с черновиком — плашка «утверди».
+// Карточка заказа: ход заказа → главное действие и куда уходит цена → действующая
+// смета со своими платежами → справа платежи клиента и свёрнутые подробности.
+// Акцент на экране один (кит Фирмы, «Акценты и графики», 28.12.2026).
 import { useState, useEffect } from "react";
 import { MoneyInput, parseMoney } from "../components/ui/MoneyInput";
-import { debtColor } from "../components/ui/type";
+import { debtColor, T, SP } from "../components/ui/type";
+import { Fold } from "../components/ui/Fold";
 import { useParams, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
 import { MONO } from "../components/ui/Num";
@@ -11,65 +12,30 @@ import { Modal, ConfirmModal } from "../components/ui/Modal";
 import { Loading } from "../components/ui/Loading";
 import { Button } from "../components/ui/Button";
 import { IconButton } from "../components/ui/IconButton";
-import { useIsMobile } from "../components/ui/responsive";
+import { useIsMobile, M } from "../components/ui/responsive";
 import { RowCard } from "../components/ui/RowCard";
 import { fmtMoney, fmtDate } from "../components/ui/format";
-import { clientPrice } from "../components/ui/priceMath";
-import { ESTIMATE_STATUS } from "../components/domain";
-import { ordersApi, customersApi, estimatesApi, expensesApi, paymentsApi } from "../api";
+import { ordersApi, customersApi, estimatesApi, expensesApi, paymentsApi, closingDocsApi } from "../api";
 import { ObligationsConfirmModal } from "../components/order/ObligationsConfirmModal";
 import { errText } from "../components/closing/shared";
-import { Plus, CaretRight, Trash, LinkSimple, PencilSimple, Warning, ArrowsSplit } from "@phosphor-icons/react";
+import { Plus, Trash, LinkSimple, PencilSimple } from "@phosphor-icons/react";
 import { ExpenseModal, EXPENSE_CATEGORIES } from "../components/ExpenseModal";
 import { ProfitLadder, PlanFactDuel } from "../components/OrderFinance";
 import { TransitPanel } from "../components/order/TransitPanel";
-import { OrderSummaryStrip } from "../components/order/OrderSummaryStrip";
-import { OrderParams } from "../components/order/OrderParams";
+import { OrderStages } from "../components/order/OrderStages";
+import { PriceBreakdown } from "../components/order/PriceBreakdown";
+import { ActiveEstimate } from "../components/order/ActiveEstimate";
+import { LinkExpenseModal } from "../components/order/LinkExpenseModal";
+import { DraftModal } from "../components/closing/DraftModal";
+import { OrderParams, OrderMeta } from "../components/order/OrderParams";
 import type { OrderFormState } from "../components/order/OrderParams";
 import { useNavigationGuard, NavigationGuardModal } from "../components/NavigationGuard";
 import { Breadcrumbs } from "../components/ui/Breadcrumbs";
 import { CardButton } from "../components/CardButton";
 import { CompleteOrderButton } from "../components/order/CompleteOrderButton";
-import { MasterLink } from "../components/ui/links";
 import { OrderTimeline } from "../components/order/OrderTimeline";
 import { DossiersPanel } from "../components/order/DossiersPanel";
 import { ClosingDocsPanel } from "../components/order/ClosingDocsPanel";
-
-// A1/A2 (ТЗ 24.08.2026): «чем закрыт расход». cash и пустое — обычная оплата,
-// бейджа не требует; остальное стоит отметить, иначе строка читается как выплата.
-const SETTLED_BADGES: Record<string, { l: string; hint: string }> = {
-  advance:     { l: "авансом",  hint: "Закрыто ранее выданным авансом: себестоимость выросла, сальдо подрядчика не двигалось" },
-  offset:      { l: "зачётом",  hint: "Взаимозачёт: денег не было, наш долг подрядчику погашен" },
-  third_party: { l: "за него",  hint: "Закрыто оплатой, которую мы сделали за него третьему лицу" },
-  none:        { l: "не оплачено", hint: "Работа принята, деньги не уходили — долг остаётся" },
-};
-
-/** «деньгами 4 000 · зачётом 1 400» — из obligations[].settled. */
-function settledSummary(settled?: Record<string, number>): string {
-  const labels: Record<string, string> = {
-    cash: "деньгами", advance: "авансом", offset: "зачётом",
-    third_party: "за него", none: "не оплачено",
-  };
-  const parts = Object.entries(settled || {}).filter(([, v]) => v > 0);
-  // Одна строка «деньгами N» ничего не добавляет к сумме факта рядом — молчим.
-  if (parts.length < 2 && parts[0]?.[0] === "cash") return "";
-  return parts.map(([k, v]) => `${labels[k] ?? k} ${fmtMoney(v)}`).join(" · ");
-}
-
-// Заголовок стадии оси: ПЛАН → ФАКТ → ИТОГ.
-function StageHeader({ n, title, hint }: { n: string; title: string; hint?: string }) {
-  return (
-    <div style={{ display: "flex", alignItems: "baseline", gap: 10, paddingTop: 20, marginTop: 36, borderTop: "2px solid #1A1A1A" }}>
-      <span style={{ fontSize: 11, fontWeight: 700, color: "#E8592A", fontFamily: MONO }}>{n}</span>
-      <span style={{ fontSize: 13, fontWeight: 700, letterSpacing: "0.08em", color: "#1A1A1A" }}>{title}</span>
-      {hint && <span style={{ fontSize: 10, color: "#A89070" }}>{hint}</span>}
-    </div>
-  );
-}
-
-function SectionLabel({ children }: { children: React.ReactNode }) {
-  return <div style={{ fontSize: 10, color: "#A89070", letterSpacing: "0.06em" }}>{children}</div>;
-}
 
 // Детализация расхода: разбить одну привязанную сумму на несколько категорий
 // (материалы/работы/доставка/прочее). Сумма частей должна сойтись с исходной.
@@ -373,6 +339,7 @@ export default function OrderDetail() {
   // Факт меняет план-факт и маржу → инвалидируем и карточку, и списки.
   const invalidateFact = () => {
     qc.invalidateQueries({ queryKey: ["order-expenses", id] });
+    qc.invalidateQueries({ queryKey: ["order-timeline"] });
     qc.invalidateQueries({ queryKey: ["order-obligations", id] });
     qc.invalidateQueries({ queryKey: ["order-detail", id] });
     qc.invalidateQueries({ queryKey: ["orders-v2"] });
@@ -462,7 +429,7 @@ export default function OrderDetail() {
   // только по клику Юры: система подсказывает, но не переводит сама.
   const setStatusMutation = useMutation({
     mutationFn: (st: string) => ordersApi.updateStatus(id!, st),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["order-detail", id] }); qc.invalidateQueries({ queryKey: ["orders-v2"] }); },
+    onSuccess: () => refreshOrder(),
   });
 
   // Основная смета — ручной выбор Юры: остальные варианты остаются живыми черновиками
@@ -544,10 +511,27 @@ export default function OrderDetail() {
     ?? (estimates as any[]).find((s: any) => s.is_primary && s.status !== "superseded")?.id
     ?? activeDraft?.id;
 
-  // Телефон: одна колонка, табло сверху, строки таблиц — карточками.
+  // Телефон: одна колонка, строки таблиц — карточками.
   const isMobile = useIsMobile();
+  const x = isMobile ? M.pageX : SP.pageX;
+  const [editing, setEditing] = useState(false);
+  const [draftDoc, setDraftDoc] = useState(false);
+  // Расход без строки сметы: привязать можно, пока у действующей сметы есть открытые строки.
+  const [linkExpense, setLinkExpense] = useState<any>(null);
+  const activeSetId = obligationsData?.active_set?.id;
+  const openLines = (obligationsData?.items ?? []).filter((o: any) => o.rest > 0 && (o.set_id === activeSetId || !o.set_id));
+  const linkable = openLines.length ? (expensesData?.items ?? []).filter((e: any) => !e.creditor_id && !e.extra_id && e.settled_by !== "none") : [];
+  const { data: coverage } = useQuery({ queryKey: ["closing-coverage", order?.id], queryFn: () => closingDocsApi.coverage({ order: order!.id }), enabled: !!order?.id });
+  const cover = coverage?.items?.[0];
+  // Документы просим, когда деньги клиента уже есть, а бумаг на них нет.
+  const needsDocs = !!cover?.needs_docs && !(cover.closed > 0) && paidTotal > 0 && ["in_production", "completed"].includes(order?.status);
+  const refreshOrder = () => {
+    qc.invalidateQueries({ queryKey: ["order-detail", id] });
+    qc.invalidateQueries({ queryKey: ["order-timeline"] });
+    qc.invalidateQueries({ queryKey: ["orders-v2"] });
+  };
 
-  if (isLoading || !form) {
+  if (isLoading || !form || !order) {
     return <Loading />;
   }
 
@@ -570,7 +554,7 @@ export default function OrderDetail() {
           {/* Выгрузки PDF. «КП» жила только в редакторе сметы, хотя ищут её здесь;
               в редакторе она осталась — там она рядом со строками, которые уходят
               заказчику. Активная смета = утверждённая, иначе основная. */}
-          <CardButton label={isMobile ? "П/Ф" : "Карточка П/Ф"}
+          <CardButton label="План и факт"
             filename={`План-факт — ${order?.title ?? order?.number ?? "заказ"}.pdf`}
             fetcher={() => ordersApi.card(id!)} />
           {kpSetId && (
@@ -582,16 +566,17 @@ export default function OrderDetail() {
           <button type="button"
             onClick={() => setConfirmDelete(true)}
             title="Удалить заказ"
-            style={{ display: "flex", alignItems: "center", justifyContent: "center", width: isMobile ? 40 : 32, height: isMobile ? 40 : 32, background: "#F2EFE9", border: "none", cursor: "pointer", color: "#8B3A3A" }}
+            style={{ display: "flex", alignItems: "center", justifyContent: "center", width: isMobile ? 40 : 32, height: isMobile ? 40 : 32, background: "none", border: "none", cursor: "pointer", color: "#6B6355" }}
             onMouseEnter={e => { e.currentTarget.style.background = "#8B3A3A"; e.currentTarget.style.color = "#fff"; }}
-            onMouseLeave={e => { e.currentTarget.style.background = "#F2EFE9"; e.currentTarget.style.color = "#8B3A3A"; }}
+            onMouseLeave={e => { e.currentTarget.style.background = "none"; e.currentTarget.style.color = "#6B6355"; }}
           >
             <Trash size={14} />
           </button>
-          <Button variant="primary" size={isMobile ? "sm" : "md"} onClick={handleSave} disabled={saveMutation.isPending}
-            style={{ fontSize: 12, ...(isMobile ? { marginLeft: "auto" } : {}) }}>
+          {/* Сохранять есть что — кнопка есть; главная кнопка экрана остаётся одна */}
+          {(isDirty || saveMutation.isPending) && <Button variant="primary" size={isMobile ? "sm" : "md"} onClick={handleSave} disabled={saveMutation.isPending}
+            style={{ ...(isMobile ? { marginLeft: "auto" } : {}) }}>
             {saveMutation.isPending ? "Сохраняем..." : "Сохранить"}
-          </Button>
+          </Button>}
         </div>
 
         {/* Delete confirmation modal */}
@@ -694,223 +679,195 @@ export default function OrderDetail() {
         )}
       </div>
 
-      {/* Scrollable body: слева рабочий поток (ПЛАН → ФАКТ), справа sticky-табло
-          (сводка + дуэль план⇄факт + лестница) — фин-картина видна при любом скролле */}
+      {/* Сначала ответ и действие: ход заказа, что сделать, куда уходит цена. Ниже —
+          действующая смета со своими платежами; остальное свёрнуто (28.12.2026). */}
       <div style={{ flex: 1, overflow: "auto" }}>
-        <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "minmax(460px, 1fr) minmax(330px, 400px)", gap: isMobile ? 24 : 48, alignItems: "start", maxWidth: 1400, padding: isMobile ? "16px 16px 32px" : "28px 36px 48px" }}>
-        <div style={{ minWidth: 0 }}>
-
-          {/* Editable title */}
-          <input
-            value={form.title}
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 16, flexWrap: "wrap", padding: isMobile ? "16px 16px 14px" : "20px 28px 18px", borderBottom: "1px solid #EDEBE6" }}>
+          <input aria-label="Название заказа" value={form.title}
             onChange={e => field({ title: e.target.value })}
             onKeyDown={e => e.key === "Enter" && handleSave()}
-            style={{ fontSize: isMobile ? 22 : 26, fontWeight: 700, letterSpacing: "-0.03em", color: "#1A1A1A", border: "none", borderBottom: "2px solid transparent", outline: "none", background: "transparent", width: "100%", padding: "0 0 4px", fontFamily: "inherit", marginBottom: 20, boxSizing: "border-box" }}
+            className="order-title"
+            style={{ ...T.pageTitle, flex: isMobile ? "1 1 100%" : "1 1 380px", minWidth: 0, border: "none", borderBottom: "2px solid transparent", outline: "none", background: "transparent", padding: 0, fontFamily: "inherit", textOverflow: "ellipsis" }}
             onFocus={e => (e.currentTarget.style.borderBottomColor = "#EDEBE6")}
             onBlur={e => (e.currentTarget.style.borderBottomColor = "transparent")}
           />
+          <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+            <OrderMeta order={order} form={form} customers={customers as any[]}
+              onStatusChanged={(st) => {
+                // Статус уже записан пилюлей (PATCH) — форму синхронизируем БЕЗ isDirty,
+                // иначе NavigationGuard посчитает страницу несохранённой.
+                setForm(prev => prev ? { ...prev, status: st } : prev);
+                refreshOrder();
+              }} />
+            <Button size="sm" style={{ fontSize: 13 }} aria-expanded={editing} onClick={() => setEditing(v => !v)}><PencilSimple size={13} /> {editing ? "Свернуть" : "Изменить"}</Button>
+          </div>
+        </div>
+        {editing && <div style={{ padding: `18px ${x}px 0`, borderBottom: "1px solid #EDEBE6" }}>
+          <OrderParams order={order} form={form} field={field} customers={customers as any[]} /></div>}
 
-          {/* Параметры (статус/бренд/клиент/дедлайн) — под катом; сводка деньгами — в табло справа */}
-          <OrderParams order={order} form={form} field={field} customers={customers as any[]}
-            onStatusChanged={(st) => {
-              // Статус уже записан пилюлей (PATCH) — форму синхронизируем БЕЗ isDirty,
-              // иначе NavigationGuard посчитает страницу несохранённой.
-              setForm(prev => prev ? { ...prev, status: st } : prev);
-              qc.invalidateQueries({ queryKey: ["order-detail", id] });
-              qc.invalidateQueries({ queryKey: ["orders-v2"] });
-            }} />
+        {order.status !== "cancelled" && !order.transit && <OrderStages order={order} estimates={estimates as any[]} />}
 
-          {/* ═══ СТАДИЯ 1: ПЛАН ═══ */}
-          <StageHeader n="01" title="ПЛАН" hint="смета и обещания клиенту" />
-
-          {/* Сметы */}
-          <div style={{ paddingTop: 18, marginBottom: 8 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
-              <SectionLabel>СМЕТЫ</SectionLabel>
-              <Button size="sm" onClick={() => addEstimateMutation.mutate()} disabled={addEstimateMutation.isPending} style={{ fontSize: 11 }}>
-                <Plus size={11} /> Новая смета
-              </Button>
-            </div>
-            {approveError && (
-              <div style={{ fontSize: 11, color: "#8B3A3A", marginBottom: 10, display: "flex", alignItems: "center", gap: 6 }}>
-                <Warning size={12} /> {approveError}
-              </div>
-            )}
-            {(estimates as any[]).length === 0 ? (
-              <div style={{ fontSize: 12, color: "#C8C0B0", padding: "8px 0" }}>Сметы не добавлены</div>
-            ) : (
-              (estimates as any[]).map((s: any, i: number) => {
-                // Эндпоинт отдаёт сметы с позициями, но без агрегата по сете —
-                // суммируем из items. Клиентская цена для безнала = sale × (1+bank%),
-                // та же формула, что set_totals на бэке и редактор сметы.
-                const items = s.items ?? [];
-                const isBank = s.payment_type === "bank";
-                const bpct = s.bank_pct ?? 13;
-                const cost = items.reduce((a: number, it: any) => a + (it.cost_total || 0), 0);
-                const sale = items.reduce((a: number, it: any) => a + clientPrice(it.sale_price || 0, isBank, bpct), 0);
-                const delta = sale - cost;
-                const st = ESTIMATE_STATUS[s.status];
-                const metric = (label: string, value: string, color: string) => (
-                  <div style={{ textAlign: "right", minWidth: 76 }}>
-                    <div style={{ fontSize: 9, color: "#A89070", letterSpacing: "0.04em" }}>{label}</div>
-                    <div style={{ fontSize: 12, fontWeight: 600, color, fontFamily: MONO, fontVariantNumeric: "tabular-nums" }}>{value}</div>
-                  </div>
-                );
-                return (
-                <div
-                  key={s.id}
-                  onClick={() => navigate(`/orders/${id}/estimate?set=${s.id}`)}
-                  style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: isMobile ? 8 : 16, padding: isMobile ? "12px 0" : "12px 10px", borderBottom: "1px solid #F2EFE9", cursor: "pointer", opacity: s.status === "superseded" ? 0.55 : 1, flexWrap: isMobile ? "wrap" : undefined }}
-                  onMouseEnter={e => (e.currentTarget.style.background = "#FAF8F5")}
-                  onMouseLeave={e => (e.currentTarget.style.background = "")}
-                >
-                  <div style={{ display: "flex", alignItems: "center", gap: 10, flex: 1, minWidth: 0, flexWrap: isMobile ? "wrap" : undefined }}>
-                    <span style={{ fontSize: 13, fontWeight: 500, color: "#1A1A1A" }}>
-                      {s.title || `Смета ${i + 1}`}
-                    </span>
-                    <span style={{ fontSize: 10, color: st?.color ?? "#A89070", fontWeight: 500 }}>
-                      {st?.label ?? s.status}
-                    </span>
-                    {!!s.is_primary && s.status !== "approved" && (
-                      <span title="Показывать эту смету как основную — план заказа считается по ней"
-                        style={{ fontSize: 9, letterSpacing: "0.06em", color: "#E8592A", border: "1px solid #E8592A", padding: "2px 6px", whiteSpace: "nowrap" }}>
-                        ОСНОВНАЯ
-                      </span>
-                    )}
-                    {s.status === "draft" && !s.is_primary && (estimates as any[]).length > 1 && (
-                      <Button size="sm" variant="ghost" disabled={setPrimary.isPending}
-                        onClick={e => { e.stopPropagation(); setPrimary.mutate(s.id); }}
-                        style={{ fontSize: 10, padding: "3px 10px" }}>
-                        Сделать основной
-                      </Button>
-                    )}
-                    {!!s.is_primary && s.status === "draft" && (
-                      <Button size="sm" variant="ghost" disabled={unsetPrimary.isPending}
-                        onClick={e => { e.stopPropagation(); unsetPrimary.mutate(s.id); }}
-                        style={{ fontSize: 10, padding: "3px 10px", color: "#A89070" }}>
-                        Снять
-                      </Button>
-                    )}
-                    {s.status === "draft" && (
-                      <Button size="sm" variant="primary" disabled={approveSet.isPending}
-                        onClick={e => { e.stopPropagation(); approveSet.mutate(s.id); }}
-                        style={{ fontSize: 10, padding: "3px 10px" }}>
-                        {approveSet.isPending ? "..." : "Утвердить"}
-                      </Button>
-                    )}
-                  </div>
-                  {metric("СЕБЕСТ.", fmtMoney(cost), "#6B6355")}
-                  {metric("ПРОДАЖА", fmtMoney(sale), "#1A1A1A")}
-                  {metric("Δ", delta === 0 ? "—" : (delta > 0 ? "+" : "") + fmtMoney(delta), delta >= 0 ? "#4A7C59" : "#8B3A3A")}
-                  <CaretRight size={13} style={{ color: "#C8C0B0", flexShrink: 0 }} />
+        <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "minmax(300px, 400px) minmax(0, 1fr)", borderBottom: "1px solid #EDEBE6" }}>
+          <div style={{ borderRight: isMobile ? "none" : "1px solid #EDEBE6", borderBottom: isMobile ? "1px solid #EDEBE6" : "none" }}>
+            {(() => {
+              const main = (label: string, value: React.ReactNode, hint: React.ReactNode, action?: React.ReactNode) => (
+                <div style={{ background: "#FFF8F5", padding: isMobile ? "18px 16px" : "20px 28px", borderBottom: "1px solid #F2EFE9" }}>
+                  <div style={{ ...T.colLabel, color: "#6B6355" }}>{label}</div>
+                  <div style={{ ...T.hero, margin: "8px 0 6px" }}>{value}</div>
+                  <div style={{ fontSize: 11, color: "#6B6355", lineHeight: 1.5 }}>{hint}</div>
+                  {action && <div style={{ marginTop: 16 }}>{action}</div>}
                 </div>
-                );
-              })
-            )}
+              );
+              const words = (t: string) => <span style={{ fontFamily: "inherit", fontSize: 20 }}>{t}</span>;
+              const debt = order.debt ?? 0;
+              const last = [...(order.payments ?? [])].sort((a: any, b: any) => String(b.paid_at).localeCompare(String(a.paid_at)))[0];
+              if (order.status === "cancelled") return main("Заказ отменён", words("Делать нечего"), "Если заказ вернулся, поменяй статус.");
+              if (!order.plan_fact?.has_estimate) return main("С чего начать", words("Сметы ещё нет"), "Без неё не посчитать ни цену, ни прибыль.",
+                <Button variant="primary" onClick={() => addEstimateMutation.mutate()} disabled={addEstimateMutation.isPending}>Создать смету</Button>);
+              if (order.awaiting_paid_signal) return main("Оплата пришла", fmtMoney(paidTotal), "Можно запускать заказ в работу.",
+                <Button variant="primary" disabled={setStatusMutation.isPending} onClick={() => setStatusMutation.mutate("in_production")}>В производство</Button>);
+              if (activeDraft && !(paidTotal > 0)) return main("Согласовать смету", fmtMoney(order.plan_fact.revenue), "Цена для клиента по черновику. После согласования появятся строки для закупок и работ.",
+                <Button variant="primary" disabled={approveSet.isPending} onClick={() => approveSet.mutate(activeDraft.id)}>{approveSet.isPending ? "Согласуем..." : "Согласовать"}</Button>);
+              if (debt > 0 && !order.settled_at) return main("Получить с клиента", fmtMoney(debt), last ? `Последний платёж был ${fmtDate(last.paid_at, false)}` : "Платежей ещё не было",
+                <Button variant="primary" onClick={() => setPayModal(true)}>Записать платёж</Button>);
+              if (order.done_hint) return main("Оплачено целиком", words("Похоже, заказ завершён"),
+                order.done_open_rest > 0 ? <>По смете открыто {fmtMoney(order.done_open_rest)} без расходов. При завершении решишь, списать или оставить долгом.</> : "Клиент рассчитался, открытых строк сметы нет.",
+                <CompleteOrderButton orderId={id!} size="md" />);
+              return main("Клиент рассчитался", words(order.status === "completed" ? "Всё закрыто" : "Долга нет"), last ? `Последний платёж был ${fmtDate(last.paid_at, false)}` : "Платежей нет");
+            })()}
+            {activeDraft && paidTotal > 0 && <Todo text="Смета не согласована" action={<Button size="sm" style={{ fontSize: 13 }} disabled={approveSet.isPending} onClick={() => approveSet.mutate(activeDraft.id)}>Согласовать</Button>} />}
+            {order.awaiting_hint && <Todo text="Счёт есть, оплат нет" action={<Button size="sm" style={{ fontSize: 13 }} disabled={setStatusMutation.isPending} onClick={() => setStatusMutation.mutate("awaiting_payment")}>Пометить «Ждёт оплаты»</Button>} />}
+            {order.done_open_rest_unknown && <Todo text="Остаток по строкам сметы посчитать не удалось. Проверь его до завершения заказа" />}
+            {linkable.length > 0 && <Todo text={linkable.length === 1 ? <>Расход <b style={{ fontWeight: 600, whiteSpace: "nowrap" }}>{fmtMoney(linkable[0].amount)}</b> без строки сметы</> : <>Расходов без строки сметы: <b style={{ fontWeight: 600 }}>{linkable.length}</b></>}
+              action={<Button size="sm" style={{ fontSize: 13 }} onClick={() => setLinkExpense(linkable[0])}>Привязать</Button>} />}
+            {needsDocs && <Todo text="Закрыть документами" action={<Button size="sm" style={{ fontSize: 13 }} onClick={() => setDraftDoc(true)}>Создать УПД</Button>} />}
+          </div>
+          <div style={{ minWidth: 0 }}>
+            {/* У транзита разбивки нет: себестоимость это выплата контрагенту */}
+            {order.transit
+              ? <div style={{ padding: `20px ${x}px` }}><TransitPanel transit={order.transit} tax={order.tax} taxPct={order.tax_pct} netProfit={order.net_profit} /></div>
+              : <PriceBreakdown order={order} paidTotal={paidTotal} />}
+          </div>
+        </div>
+
+        <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "minmax(0, 1fr) minmax(320px, 372px)" }}>
+          <div style={{ minWidth: 0, borderRight: isMobile ? "none" : "1px solid #EDEBE6" }}>
+            <ActiveEstimate order={order} estimates={estimates as any[]} obligations={obligationsData} expenses={expensesData?.items ?? []}
+              act={{ edit: e => setExpenseModal({ open: true, item: e }), split: setSplitExpense, remove: setDelExpense }}
+              onLink={setLinkExpense} onExpense={() => setExpenseModal({ open: true })}
+              onNewSet={() => addEstimateMutation.mutate()} creating={addEstimateMutation.isPending} error={approveError}
+              setActions={(s: any) => s.status !== "draft" ? null : <>
+                {!s.is_primary && (estimates as any[]).length > 1 && <Button size="sm" style={{ fontSize: 13 }} disabled={setPrimary.isPending} onClick={() => setPrimary.mutate(s.id)}>Сделать основной</Button>}
+                {!!s.is_primary && <Button size="sm" style={{ fontSize: 13 }} title="Сейчас план заказа считается по этой смете" disabled={unsetPrimary.isPending} onClick={() => unsetPrimary.mutate(s.id)}>Снять основную</Button>}
+                {s.id !== activeDraft?.id && <Button size="sm" style={{ fontSize: 13 }} disabled={approveSet.isPending} onClick={() => approveSet.mutate(s.id)}>Согласовать</Button>}
+              </>} />
           </div>
 
-          {/* Чертежи и ведомости конструктора — по изделиям, версиями (ТЗ YOS 06.10.2026).
-              Без комплектов секция не рисуется */}
-          <DossiersPanel orderId={id!} summary={order?.dossiers_summary} />
-
-          {/* УПД и акты: сколько цены закрыто бумагами (23.12.2026). Денег не меняет */}
-          {order && <ClosingDocsPanel orderId={order.id} />}
-
-          {/* Резерв под материалы. У транзита материалов нет: себестоимость — это
-              выплата контрагенту, откладывать «под закупку» нечего. */}
-          {order && !order.transit && (
-            <div style={{ paddingTop: 18, marginBottom: 8 }}>
-              <div style={{ marginBottom: 12 }}><SectionLabel>РЕЗЕРВ ПОД МАТЕРИАЛЫ</SectionLabel></div>
-              {(() => {
-                const active = order.reserve_active;
-                const released = order.reserved_amount > 0 && order.reserve_released_at;
-                const suggested = order.reserve_suggested || 0;
-
-                if (reserveEdit !== null) {
-                  return (
-                    <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                      <input type="number" min="0" value={reserveEdit} autoFocus
-                        onChange={e => setReserveEdit(e.target.value)}
-                        style={{ width: 140, border: "1px solid #EDEBE6", padding: "7px 10px", fontSize: 13, outline: "none", fontFamily: MONO, textAlign: "right" }} />
-                      <Button variant="primary" size="sm" onClick={() => setReserve.mutate(parseFloat(reserveEdit) || 0)} disabled={setReserve.isPending} style={{ fontSize: 12, padding: "7px 16px" }}>
-                        {setReserve.isPending ? "..." : "Отложить"}
-                      </Button>
-                      <Button size="sm" onClick={() => setReserveEdit(null)} style={{ fontSize: 12, color: "#A89070" }}>Отмена</Button>
-                    </div>
-                  );
-                }
-
-                if (active) {
-                  return (
-                    <div>
-                      <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
-                        <span style={{ fontSize: 15, fontWeight: 700, color: "#E8592A", fontFamily: MONO, fontVariantNumeric: "tabular-nums" }}>{fmtMoney(order.reserved_amount)}</span>
-                        <span style={{ fontSize: 11, color: "#A89070" }}>отложено под закупку — тратить нельзя</span>
-                      </div>
-                      <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
-                        <button type="button" onClick={() => releaseReserve.mutate()} disabled={releaseReserve.isPending}
-                          style={{ padding: "6px 14px", border: "1px solid #4A7C59", background: "none", color: "#4A7C59", fontSize: 12, cursor: "pointer", fontFamily: "inherit" }}>
-                          {releaseReserve.isPending ? "..." : "Материалы закуплены — снять резерв"}
-                        </button>
-                        <Button size="sm" onClick={() => setReserveEdit(String(order.reserved_amount))} style={{ fontSize: 12, color: "#6B6355" }}>Изменить</Button>
-                      </div>
-                    </div>
-                  );
-                }
-
-                if (released) {
-                  return (
-                    <div>
-                      <div style={{ fontSize: 12, color: "#A89070" }}>
-                        Резерв снят (закупка проведена) · было {fmtMoney(order.reserved_amount)}
-                      </div>
-                      <Button size="sm" onClick={() => setReserveEdit(String(suggested))} style={{ marginTop: 10, fontSize: 12, color: "#6B6355" }}>Зарезервировать снова</Button>
-                    </div>
-                  );
-                }
-
-                // Резерва нет
-                return (
+          <div style={{ minWidth: 0 }}>
+            <div style={{ padding: `20px ${x}px 8px` }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
+                <span style={T.title}>Платежи клиента</span>
+                <Button size="sm" onClick={() => setPayModal(true)} style={{ fontSize: 13 }}><Plus size={12} /> Платёж</Button>
+              </div>
+            {!order?.payments?.length ? (
+              <div style={{ fontSize: 13, color: "#6B6355" }}>
+                Платежей нет. Входящие платежи банка разносятся во вкладке «Поступления» Разноски.
+              </div>
+            ) : (
+              order.payments.map((p: any, i: number) => (
+                <div key={i} style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", padding: "10px 0", borderBottom: "1px solid #F2EFE9" }}>
                   <div>
-                    <div style={{ fontSize: 12, color: "#6B6355" }}>
-                      {suggested > 0
-                        ? <>Себестоимость материалов по смете <b style={{ fontFamily: MONO, color: "#1A1A1A" }}>{fmtMoney(suggested)}</b> — отложить под закупку?</>
-                        : <>Резерв под материалы не задан.</>}
+                    <div style={{ fontSize: 13, fontWeight: 600, color: "#4A7C59", fontFamily: MONO, fontVariantNumeric: "tabular-nums" }}>
+                      +{fmtMoney(p.amount)}
+                      {p.bank_tx_id && <LinkSimple size={10} style={{ color: "#4A7C59", marginLeft: 5 }} />}
+                      {p.extra_id && (
+                        <span title="Оплата допработы, а не сметы"
+                          style={{ fontSize: 11, color: "#A89070", background: "#F2EFE9", padding: "1px 5px", marginLeft: 5 }}>доп</span>
+                      )}
                     </div>
-                    <Button variant="primary" size="sm" onClick={() => setReserveEdit(String(suggested || ""))} style={{ marginTop: 12, fontSize: 12, padding: "7px 16px" }}>
-                      Зарезервировать
-                    </Button>
+                    {p.note && <div style={{ fontSize: 11, color: "#A89070", marginTop: 2 }}>{p.note}</div>}
+                    {/* A3-лайт: этой же транзакцией банка оплачены другие заказы */}
+                    {p.siblings?.length > 0 && (
+                      <div style={{ fontSize: 11, color: "#B8860B", marginTop: 3 }}>
+                        этой же транзакцией: {p.siblings.map((s: any) => `${s.title} (${fmtMoney(s.amount)})`).join(", ")}
+                      </div>
+                    )}
                   </div>
-                );
-              })()}
+                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                    <span style={{ fontSize: 11, color: "#A89070", fontFamily: MONO }}>{fmtDate(p.paid_at)}</span>
+                    <IconButton icon={Trash} iconSize={13} title={p.siblings?.length
+                      ? "Откатить разноску этой транзакции целиком"
+                      : "Удалить платёж"} tone="danger" onClick={() => setDelPayment(p)} />
+                  </div>
+                </div>
+              ))
+            )}
+            </div>
+          {/* Расчёты с клиентом: завершённый/отменённый заказ с непривязанным остатком.
+              «Закрыть расчёты» — не скидка: цена, платежи и маржа не меняются, долг просто
+              перестаёт считаться дебиторкой (решение Юры 26.08.2026). */}
+          {order && ["completed", "cancelled"].includes(order.status) && (order.settled_at || (order.debt ?? 0) > 0) && (
+            <div style={{ padding: `18px ${x}px`, borderBottom: "1px solid #F2EFE9" }}>
+              <div style={{ marginBottom: 10 }}><span style={T.title}>Расчёты с клиентом</span></div>
+              {order.settled_at ? (
+                <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", fontSize: 13 }}>
+                  <span style={{ color: "#4A7C59", fontWeight: 600 }}>Расчёты закрыты {fmtDate(order.settled_at)}</span>
+                  {(order.debt ?? 0) > 0 && <span style={{ color: "#A89070" }}>не привязано <span style={{ fontFamily: MONO }}>{fmtMoney(order.debt)}</span></span>}
+                  {order.settled_note && <span style={{ color: "#6B6355" }}>· {order.settled_note}</span>}
+                  <Button size="sm" onClick={() => unsettleMutation.mutate()} disabled={unsettleMutation.isPending} style={{ fontSize: 11, color: "#6B6355" }}>
+                    Открыть заново
+                  </Button>
+                </div>
+              ) : (
+                <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", fontSize: 13, color: "#6B6355" }}>
+                  {/* Архивный заказ в дебиторке не показывается, и закрытые по нему
+                      расчёты не попали бы ни в один список — бэк такой settle отклоняет. */}
+                  {order.archived ? (
+                    <span>Не привязано <span style={{ fontFamily: MONO, color: debtColor(order.debt, "in") }}>{fmtMoney(order.debt)}</span> — заказ в архиве и в «Нам должны» не висит.</span>
+                  ) : (<>
+                    <span>Не привязано <span style={{ fontFamily: MONO, color: debtColor(order.debt, "in") }}>{fmtMoney(order.debt)}</span> — заказ висит в «Нам должны».</span>
+                    <Button size="sm" onClick={() => setSettleOpen(true)} style={{ fontSize: 11 }}>Закрыть расчёты</Button>
+                  </>)}
+                </div>
+              )}
+              {settleOpen && (
+                <Modal eyebrow="РАСЧЁТЫ С КЛИЕНТОМ" size="sm" onClose={() => setSettleOpen(false)} onCancel={() => setSettleOpen(false)}
+                  onSave={() => settleMutation.mutate()} saveLabel="Закрыть расчёты" saving={settleMutation.isPending}>
+                  <div style={{ padding: "18px 24px" }}>
+                    <div style={{ fontSize: 13, color: "#6B6355", lineHeight: 1.6, marginBottom: 14 }}>
+                      Не привязано <b style={{ fontFamily: MONO }}>{fmtMoney(order.debt)}</b>. Долг перестанет считаться
+                      дебиторкой; цена заказа, платежи и маржа не меняются. Это не скидка — скидка оформляется в параметрах.
+                      Открыть заново можно в любой момент.
+                    </div>
+                    <div style={{ fontSize: 11, color: "#A89070", letterSpacing: "0.06em", marginBottom: 4 }}>ПОЧЕМУ (НЕОБЯЗАТЕЛЬНО)</div>
+                    <input value={settleNote} onChange={e => setSettleNote(e.target.value)} autoFocus
+                      placeholder="например: платежи не привязывали, заказ тренировочный"
+                      style={{ width: "100%", boxSizing: "border-box", border: "1px solid #EDEBE6", padding: "7px 10px", fontSize: 13, outline: "none", fontFamily: "inherit" }} />
+                    {settleMutation.isError && <div style={{ fontSize: 11, color: "#8B3A3A", marginTop: 8 }}>{(settleMutation.error as any)?.response?.data?.detail?.message || "Не удалось закрыть расчёты"}</div>}
+                  </div>
+                </Modal>
+              )}
             </div>
           )}
 
-          {/* Допработы — сверх утверждённой сметы. Не версия сметы: смета остаётся
-              нетронутой, а цена заказа = смета + допы (ТЗ extra_works 01.08.2026). */}
-          <div style={{ paddingTop: 18, marginBottom: 8 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
-              <SectionLabel>
-                ДОПРАБОТЫ
-                {extras.length > 0 && (
-                  <span style={{ color: "#1A1A1A", marginLeft: 8, fontFamily: MONO, fontVariantNumeric: "tabular-nums" }}>
-                    {fmtMoney(order?.extras_total?.price ?? 0)}
-                  </span>
-                )}
-              </SectionLabel>
-              <Button size="sm" onClick={() => setExtraModal({ open: true })} style={{ fontSize: 11, color: "#6B6355" }}>
-                <Plus size={11} /> Добавить доп
-              </Button>
-            </div>
 
+            <Fold title="Расчёт прибыли" note="как посчитано">
+              {!order.transit && order.plan_fact?.has_estimate && <PlanFactDuel planFact={order.plan_fact} />}
+              <div style={{ marginTop: 16 }}><ProfitLadder order={order} paidTotal={paidTotal} /></div>
+            </Fold>
+            <Fold title="Документы" note={cover ? (cover.closed > 0 ? `закрыто ${fmtMoney(cover.closed)}` : "нет") : undefined}>
+              <ClosingDocsPanel orderId={order.id} />
+            </Fold>
+            <Fold title="Допработы" note={extras.length ? fmtMoney(order?.extras_total?.price ?? 0) : "нет"}>
+              <Button size="sm" onClick={() => setExtraModal({ open: true })} style={{ fontSize: 13, marginBottom: 10 }}><Plus size={12} /> Допработа</Button>
             {!extras.length ? (
-              <div style={{ fontSize: 12, color: "#C8C0B0" }}>
+              <div style={{ fontSize: 13, color: "#6B6355" }}>
                 Допов нет. Доработка сверх сметы (доделали после сдачи) заводится сюда — смета не переписывается.
               </div>
             ) : (
               <>
                 <div style={{ display: isMobile ? "none" : "grid", gridTemplateColumns: "1fr 96px 96px 96px 30px", gap: 10,
-                              fontSize: 9, color: "#A89070", letterSpacing: "0.05em", paddingBottom: 6, borderBottom: "1px solid #EDEBE6" }}>
+                              fontSize: 11, color: "#A89070", letterSpacing: "0.05em", paddingBottom: 6, borderBottom: "1px solid #EDEBE6" }}>
                   <div>ЧТО · КОГДА</div>
                   <div style={{ textAlign: "right" }}>ЦЕНА</div>
                   <div style={{ textAlign: "right" }}>СЕБЕСТ.</div>
@@ -937,7 +894,7 @@ export default function OrderDetail() {
                       <div style={{ fontSize: 13, color: "#1A1A1A", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                         {x.title}
                       </div>
-                      <div style={{ fontSize: 10, color: "#A89070", marginTop: 2 }}>
+                      <div style={{ fontSize: 11, color: "#A89070", marginTop: 2 }}>
                         {fmtDate(x.created_at)}
                         {x.note && <> · {x.note}</>}
                         {" · "}
@@ -970,372 +927,85 @@ export default function OrderDetail() {
                     </div>
                   </div>
                 ))}
-                <div style={{ fontSize: 10, color: "#A89070", marginTop: 8 }}>
+                <div style={{ fontSize: 11, color: "#A89070", marginTop: 8 }}>
                   Цена заказа = смета + допы, поэтому оплата допа не выглядит переплатой.
                 </div>
               </>
             )}
-          </div>
+            </Fold>
+            {!order.transit && (
+              <Fold title="Резерв под материалы" note={order.reserve_active ? fmtMoney(order.reserved_amount) : "не отложен"}>
+              {(() => {
+                const active = order.reserve_active;
+                const released = order.reserved_amount > 0 && order.reserve_released_at;
+                const suggested = order.reserve_suggested || 0;
 
-          {/* ═══ СТАДИЯ 2: ФАКТ ═══ */}
-          <StageHeader n="02" title="ФАКТ" hint="реальные деньги: траты и оплаты" />
+                if (reserveEdit !== null) {
+                  return (
+                    <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                      <input type="number" min="0" value={reserveEdit} autoFocus
+                        onChange={e => setReserveEdit(e.target.value)}
+                        style={{ width: 140, border: "1px solid #EDEBE6", padding: "7px 10px", fontSize: 13, outline: "none", fontFamily: MONO, textAlign: "right" }} />
+                      <Button variant="primary" size="sm" onClick={() => setReserve.mutate(parseFloat(reserveEdit) || 0)} disabled={setReserve.isPending} style={{ fontSize: 13, padding: "7px 16px" }}>
+                        {setReserve.isPending ? "..." : "Отложить"}
+                      </Button>
+                      <Button size="sm" onClick={() => setReserveEdit(null)} style={{ fontSize: 13, color: "#A89070" }}>Отмена</Button>
+                    </div>
+                  );
+                }
 
-          {/* Расходы (факт) */}
-          <div style={{ paddingTop: 18, marginBottom: 8 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
-              <SectionLabel>
-                РАСХОДЫ (ФАКТ)
-                {expensesData?.total > 0 && (
-                  <span style={{ color: "#1A1A1A", marginLeft: 8, fontFamily: MONO, fontVariantNumeric: "tabular-nums" }}>
-                    {fmtMoney(expensesData.total)}
-                  </span>
-                )}
-              </SectionLabel>
-              <Button size="sm" onClick={() => setExpenseModal({ open: true })} style={{ fontSize: 11, color: "#6B6355" }}>
-                <Plus size={11} /> Добавить расход
-              </Button>
-            </div>
-
-            {!expensesData?.items?.length ? (
-              <div style={{ fontSize: 12, color: "#C8C0B0" }}>
-                Трат не внесено — маржа считается по плану. Списания банка разносятся в «Разноске».
-              </div>
-            ) : (
-              <>
-                {expensesData.items.map((e: any) => {
-                  const cat = EXPENSE_CATEGORIES.find(c => c.v === e.category);
-                  return isMobile ? (
-                    <RowCard key={e.id}
-                      title={<>{e.title}{(e.finance_tx_id || e.zenmoney_tx_id) && <LinkSimple size={10} style={{ color: "#4A7C59", marginLeft: 5 }} />}</>}
-                      sub={<>{fmtDate(e.expense_date)}{e.supplier && <> · <MasterLink id={e.master_id}>{e.supplier}</MasterLink></>} · {cat?.l ?? e.category}</>}
-                      right={<span style={{ color: "#8B3A3A" }}>−{fmtMoney(e.amount)}</span>}
-                      badge={(e.creditor_id || SETTLED_BADGES[e.settled_by as string] || e.payment_source === "cash_fund" || e.payment_source === "accountable") ? <>
-                        {e.creditor_id && <span style={{ fontSize: 10, color: "#4A7C59" }}>обязательство</span>}
-                        {SETTLED_BADGES[e.settled_by as string] && <span style={{ fontSize: 10, color: "#6B6355", background: "#F2EFE9", padding: "2px 6px" }}>{SETTLED_BADGES[e.settled_by as string].l}</span>}
-                        {e.payment_source === "cash_fund" && <span style={{ fontSize: 10, color: "#A89070", background: "#F2EFE9", padding: "2px 6px" }}>нал</span>}
-                        {e.payment_source === "accountable" && <span style={{ fontSize: 10, color: "#A89070", background: "#F2EFE9", padding: "2px 6px" }}>под отчёт</span>}
-                      </> : undefined}
-                      actions={<>
-                        <IconButton icon={PencilSimple} title="Изменить" size={36} iconSize={15} onClick={() => setExpenseModal({ open: true, item: e })} />
-                        <IconButton icon={ArrowsSplit} title="Разбить на категории" size={36} iconSize={15} onClick={() => setSplitExpense(e)} />
-                        <IconButton icon={Trash} title="Удалить" tone="danger" size={36} iconSize={15} onClick={() => setDelExpense(e)} />
-                      </>}
-                    />
-                  ) : (
-                    <div key={e.id}
-                      style={{ display: "grid", gridTemplateColumns: "78px 1fr 96px 110px 74px",
-                               gap: 10, alignItems: "center", padding: "9px 0", borderBottom: "1px solid #F2EFE9" }}>
-                      <div style={{ fontSize: 11, color: "#A89070", fontFamily: MONO }}>{fmtDate(e.expense_date)}</div>
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ fontSize: 12, color: "#1A1A1A", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                          {e.title}
-                          {(e.finance_tx_id || e.zenmoney_tx_id) && (
-                            <LinkSimple size={10} style={{ color: "#4A7C59", marginLeft: 5 }} />
-                          )}
-                          {e.creditor_id && (
-                            <span title="Оплата обязательства — в факте учтена один раз"
-                              style={{ fontSize: 9, color: "#4A7C59", marginLeft: 5 }}>обяз.</span>
-                          )}
-                          {/* A1: расход, закрытый не новыми деньгами. Себестоимость
-                              заказа он поднял, а лицевой счёт подрядчика не двигал. */}
-                          {SETTLED_BADGES[e.settled_by as string] && (
-                            <span title={SETTLED_BADGES[e.settled_by as string].hint}
-                              style={{ fontSize: 9, color: "#6B6355", background: "#F2EFE9", padding: "1px 5px", marginLeft: 5 }}>
-                              {SETTLED_BADGES[e.settled_by as string].l}
-                            </span>
-                          )}
-                          {e.payment_source === "cash_fund" && (
-                            <span title="Оплачено наличными из кассы"
-                              style={{ fontSize: 9, color: "#A89070", background: "#F2EFE9", padding: "1px 5px", marginLeft: 5 }}>нал</span>
-                          )}
-                          {e.payment_source === "accountable" && (
-                            <span title="Оплачено подотчётным лицом"
-                              style={{ fontSize: 9, color: "#A89070", background: "#F2EFE9", padding: "1px 5px", marginLeft: 5 }}>под отчёт</span>
-                          )}
-                        </div>
-                        {/* Поставщик — свободный текст, а master_id есть только у расходов,
-                            сопоставленных с подрядчиком: ссылку даём именно по нему. */}
-                        {e.supplier && (
-                          <div style={{ fontSize: 10, color: "#A89070", marginTop: 1 }}>
-                            <MasterLink id={e.master_id}>{e.supplier}</MasterLink>
-                          </div>
-                        )}
+                if (active) {
+                  return (
+                    <div>
+                      <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
+                        <span style={{ fontSize: 15, fontWeight: 700, color: "#E8592A", fontFamily: MONO, fontVariantNumeric: "tabular-nums" }}>{fmtMoney(order.reserved_amount)}</span>
+                        <span style={{ fontSize: 11, color: "#A89070" }}>отложено под закупку — тратить нельзя</span>
                       </div>
-                      <div style={{ fontSize: 10, color: "#6B6355" }}>{cat?.l ?? e.category}</div>
-                      <div style={{ fontSize: 13, fontWeight: 600, color: "#8B3A3A", textAlign: "right",
-                                    fontFamily: MONO, fontVariantNumeric: "tabular-nums" }}>{fmtMoney(e.amount)}</div>
-                      <div style={{ display: "flex", gap: 2, justifyContent: "flex-end" }}>
-                        <button type="button" onClick={() => setExpenseModal({ open: true, item: e })}
-                          style={{ background: "none", border: "none", cursor: "pointer", color: "#C8C0B0", padding: 3, display: "flex" }}
-                          onMouseEnter={ev => (ev.currentTarget.style.color = "#1A1A1A")}
-                          onMouseLeave={ev => (ev.currentTarget.style.color = "#C8C0B0")}>
-                          <PencilSimple size={13} />
+                      <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+                        <button type="button" onClick={() => releaseReserve.mutate()} disabled={releaseReserve.isPending}
+                          style={{ padding: "6px 14px", border: "1px solid #4A7C59", background: "none", color: "#4A7C59", fontSize: 13, cursor: "pointer", fontFamily: "inherit" }}>
+                          {releaseReserve.isPending ? "..." : "Материалы закуплены — снять резерв"}
                         </button>
-                        <button type="button" onClick={() => setSplitExpense(e)}
-                          title="Детализировать: разбить на категории (материалы/работы/…)"
-                          style={{ background: "none", border: "none", cursor: "pointer", color: "#C8C0B0", padding: 3, display: "flex" }}
-                          onMouseEnter={ev => (ev.currentTarget.style.color = "#E8592A")}
-                          onMouseLeave={ev => (ev.currentTarget.style.color = "#C8C0B0")}>
-                          <ArrowsSplit size={13} />
-                        </button>
-                        <button type="button" onClick={() => setDelExpense(e)}
-                          style={{ background: "none", border: "none", cursor: "pointer", color: "#C8C0B0", padding: 3, display: "flex" }}
-                          onMouseEnter={ev => (ev.currentTarget.style.color = "#8B3A3A")}
-                          onMouseLeave={ev => (ev.currentTarget.style.color = "#C8C0B0")}>
-                          <Trash size={13} />
-                        </button>
+                        <Button size="sm" onClick={() => setReserveEdit(String(order.reserved_amount))} style={{ fontSize: 13, color: "#6B6355" }}>Изменить</Button>
                       </div>
                     </div>
                   );
-                })}
-                {Object.keys(expensesData.by_category || {}).length > 1 && (
-                  <div style={{ display: "flex", gap: 14, marginTop: 10, fontSize: 10, color: "#A89070" }}>
-                    {Object.entries(expensesData.by_category).map(([k, v]: any) => (
-                      <span key={k}>{k}: <span style={{ color: "#1A1A1A", fontFamily: MONO }}>{fmtMoney(v)}</span></span>
-                    ))}
-                  </div>
-                )}
-              </>
-            )}
-          </div>
+                }
 
-          {/* План/факт по строкам сметы — кто планировался vs кто исполнил */}
-          {!!obligationsData?.items?.length && (
-            <div style={{ paddingTop: 18, marginBottom: 8 }}>
-              <div style={{ marginBottom: 12 }}><SectionLabel>ПЛАН / ФАКТ ПО РАБОТАМ</SectionLabel></div>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr auto auto", gap: "0 20px", fontSize: 9, color: "#A89070", letterSpacing: "0.05em", paddingBottom: 6, borderBottom: "1px solid #EDEBE6" }}>
-                <div>СТРОКА · ИСПОЛНИТЕЛЬ</div>
-                <div style={{ textAlign: "right" }}>ПЛАН</div>
-                <div style={{ textAlign: "right" }}>ФАКТ</div>
-              </div>
-              {obligationsData.items.map((o: any) => {
-                const actual = (o.actual_executors || []).join(", ");
-                const paidColor = o.status === "closed" ? "#4A7C59" : o.paid > 0 ? "#1A1A1A" : "#C8C0B0";
+                if (released) {
+                  return (
+                    <div>
+                      <div style={{ fontSize: 13, color: "#A89070" }}>
+                        Резерв снят (закупка проведена) · было {fmtMoney(order.reserved_amount)}
+                      </div>
+                      <Button size="sm" onClick={() => setReserveEdit(String(suggested))} style={{ marginTop: 10, fontSize: 13, color: "#6B6355" }}>Зарезервировать снова</Button>
+                    </div>
+                  );
+                }
+
+                // Резерва нет
                 return (
-                  <div key={o.creditor_id} style={{ display: "grid", gridTemplateColumns: "1fr auto auto", gap: "0 20px", padding: "9px 0", borderBottom: "1px solid #F2EFE9", alignItems: "baseline" }}>
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontSize: 13, color: "#1A1A1A" }}>
-                        {o.title}
-                        {o.divergence && (
-                          <span title="Расхождение план/факт" style={{ marginLeft: 8, fontSize: 9, color: "#E8592A", letterSpacing: "0.05em", verticalAlign: "middle" }}>⚠ РАСХОЖДЕНИЕ</span>
-                        )}
-                      </div>
-                      <div style={{ fontSize: 11, color: "#A89070", marginTop: 2 }}>
-                        план: {o.planned_executor || "—"}
-                        <span style={{ color: "#C8C0B0" }}>  ·  </span>
-                        факт: <span style={{ color: actual ? (o.divergence ? "#E8592A" : "#4A7C59") : "#C8C0B0" }}>{actual || "—"}</span>
-                      </div>
+                  <div>
+                    <div style={{ fontSize: 13, color: "#6B6355" }}>
+                      {suggested > 0
+                        ? <>Себестоимость материалов по смете <b style={{ fontFamily: MONO, color: "#1A1A1A" }}>{fmtMoney(suggested)}</b> — отложить под закупку?</>
+                        : <>Резерв под материалы не задан.</>}
                     </div>
-                    <div style={{ textAlign: "right", fontSize: 13, fontFamily: MONO, fontVariantNumeric: "tabular-nums", color: "#6B6355" }}>
-                      {fmtMoney(o.planned_amount)}
-                    </div>
-                    <div style={{ textAlign: "right" }}>
-                      <div style={{ fontSize: 13, fontFamily: MONO, fontVariantNumeric: "tabular-nums", color: paidColor }}>{fmtMoney(o.paid)}</div>
-                      {o.remaining > 0 && o.paid > 0 && (
-                        <div style={{ fontSize: 10, color: "#A89070", fontFamily: MONO }}>ост. {fmtMoney(o.remaining)}</div>
-                      )}
-                      {/* A2 п.3: чем закрыто — деньгами, зачётом, авансом, оплатой за
-                          него. Одно обязательство закрывается несколькими способами. */}
-                      {settledSummary(o.settled) && (
-                        <div style={{ fontSize: 10, color: "#6B6355", marginTop: 1 }}>{settledSummary(o.settled)}</div>
-                      )}
-                    </div>
+                    <Button size="sm" onClick={() => setReserveEdit(String(suggested || ""))} style={{ marginTop: 12, fontSize: 13, padding: "7px 16px" }}>
+                      Зарезервировать
+                    </Button>
                   </div>
                 );
-              })}
-            </div>
-          )}
-
-          {/* Расчёты с клиентом: завершённый/отменённый заказ с непривязанным остатком.
-              «Закрыть расчёты» — не скидка: цена, платежи и маржа не меняются, долг просто
-              перестаёт считаться дебиторкой (решение Юры 26.08.2026). */}
-          {order && ["completed", "cancelled"].includes(order.status) && (order.settled_at || (order.debt ?? 0) > 0) && (
-            <div style={{ paddingTop: 18, marginBottom: 8 }}>
-              <div style={{ marginBottom: 10 }}><SectionLabel>РАСЧЁТЫ С КЛИЕНТОМ</SectionLabel></div>
-              {order.settled_at ? (
-                <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", fontSize: 12 }}>
-                  <span style={{ color: "#4A7C59", fontWeight: 600 }}>Расчёты закрыты {fmtDate(order.settled_at)}</span>
-                  {(order.debt ?? 0) > 0 && <span style={{ color: "#A89070" }}>не привязано <span style={{ fontFamily: MONO }}>{fmtMoney(order.debt)}</span></span>}
-                  {order.settled_note && <span style={{ color: "#6B6355" }}>· {order.settled_note}</span>}
-                  <Button size="sm" onClick={() => unsettleMutation.mutate()} disabled={unsettleMutation.isPending} style={{ fontSize: 11, color: "#6B6355" }}>
-                    Открыть заново
-                  </Button>
-                </div>
-              ) : (
-                <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", fontSize: 12, color: "#6B6355" }}>
-                  {/* Архивный заказ в дебиторке не показывается, и закрытые по нему
-                      расчёты не попали бы ни в один список — бэк такой settle отклоняет. */}
-                  {order.archived ? (
-                    <span>Не привязано <span style={{ fontFamily: MONO, color: debtColor(order.debt, "in") }}>{fmtMoney(order.debt)}</span> — заказ в архиве и в «Нам должны» не висит.</span>
-                  ) : (<>
-                    <span>Не привязано <span style={{ fontFamily: MONO, color: debtColor(order.debt, "in") }}>{fmtMoney(order.debt)}</span> — заказ висит в «Нам должны».</span>
-                    <Button size="sm" onClick={() => setSettleOpen(true)} style={{ fontSize: 11 }}>Закрыть расчёты</Button>
-                  </>)}
-                </div>
-              )}
-              {settleOpen && (
-                <Modal eyebrow="РАСЧЁТЫ С КЛИЕНТОМ" size="sm" onClose={() => setSettleOpen(false)} onCancel={() => setSettleOpen(false)}
-                  onSave={() => settleMutation.mutate()} saveLabel="Закрыть расчёты" saving={settleMutation.isPending}>
-                  <div style={{ padding: "18px 24px" }}>
-                    <div style={{ fontSize: 13, color: "#6B6355", lineHeight: 1.6, marginBottom: 14 }}>
-                      Не привязано <b style={{ fontFamily: MONO }}>{fmtMoney(order.debt)}</b>. Долг перестанет считаться
-                      дебиторкой; цена заказа, платежи и маржа не меняются. Это не скидка — скидка оформляется в параметрах.
-                      Открыть заново можно в любой момент.
-                    </div>
-                    <div style={{ fontSize: 9, color: "#A89070", letterSpacing: "0.06em", marginBottom: 4 }}>ПОЧЕМУ (НЕОБЯЗАТЕЛЬНО)</div>
-                    <input value={settleNote} onChange={e => setSettleNote(e.target.value)} autoFocus
-                      placeholder="например: платежи не привязывали, заказ тренировочный"
-                      style={{ width: "100%", boxSizing: "border-box", border: "1px solid #EDEBE6", padding: "7px 10px", fontSize: 13, outline: "none", fontFamily: "inherit" }} />
-                    {settleMutation.isError && <div style={{ fontSize: 11, color: "#8B3A3A", marginTop: 8 }}>{(settleMutation.error as any)?.response?.data?.detail?.message || "Не удалось закрыть расчёты"}</div>}
-                  </div>
-                </Modal>
-              )}
-            </div>
-          )}
-
-          {/* Платежи клиента */}
-          <div style={{ paddingTop: 18, marginBottom: 8 }}>
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
-              <SectionLabel>ПЛАТЕЖИ КЛИЕНТА</SectionLabel>
-              <Button size="sm" onClick={() => setPayModal(true)} style={{ fontSize: 12, color: "#6B6355" }}>
-                <Plus size={11} /> Платёж
-              </Button>
-            </div>
-            {!order?.payments?.length ? (
-              <div style={{ fontSize: 12, color: "#C8C0B0" }}>
-                Платежей нет. Входящие платежи банка разносятся во вкладке «Поступления» Разноски.
-              </div>
-            ) : (
-              order.payments.map((p: any, i: number) => (
-                <div key={i} style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", padding: "10px 0", borderBottom: "1px solid #F2EFE9" }}>
-                  <div>
-                    <div style={{ fontSize: 13, fontWeight: 600, color: "#4A7C59", fontFamily: MONO, fontVariantNumeric: "tabular-nums" }}>
-                      +{fmtMoney(p.amount)}
-                      {p.bank_tx_id && <LinkSimple size={10} style={{ color: "#4A7C59", marginLeft: 5 }} />}
-                      {p.extra_id && (
-                        <span title="Оплата допработы, а не сметы"
-                          style={{ fontSize: 9, color: "#A89070", background: "#F2EFE9", padding: "1px 5px", marginLeft: 5 }}>доп</span>
-                      )}
-                    </div>
-                    {p.note && <div style={{ fontSize: 11, color: "#A89070", marginTop: 2 }}>{p.note}</div>}
-                    {/* A3-лайт: этой же транзакцией банка оплачены другие заказы */}
-                    {p.siblings?.length > 0 && (
-                      <div style={{ fontSize: 10, color: "#B8860B", marginTop: 3 }}>
-                        этой же транзакцией: {p.siblings.map((s: any) => `${s.title} (${fmtMoney(s.amount)})`).join(", ")}
-                      </div>
-                    )}
-                  </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                    <span style={{ fontSize: 11, color: "#A89070", fontFamily: MONO }}>{fmtDate(p.paid_at)}</span>
-                    <IconButton icon={Trash} iconSize={13} title={p.siblings?.length
-                      ? "Откатить разноску этой транзакции целиком"
-                      : "Удалить платёж"} tone="danger" onClick={() => setDelPayment(p)} />
-                  </div>
-                </div>
-              ))
+              })()}
+              </Fold>
             )}
-          </div>
-
-        </div>
-
-        {/* ═══ Табло: сводка + дуэль план⇄факт + лестница (sticky) ═══ */}
-        <div style={{ position: isMobile ? "static" : "sticky", top: 0, minWidth: 0, order: isMobile ? -1 : undefined }}>
-          {order && <OrderSummaryStrip order={order} paidTotal={paidTotal} compact />}
-
-          {!order?.plan_fact?.has_estimate ? (
-            <div style={{ background: "#FAF8F5", borderLeft: "3px solid #EDEBE6", padding: "16px" }}>
-              <div style={{ fontSize: 12, color: "#6B6355", marginBottom: 12, lineHeight: 1.5 }}>
-                Табло пока пустое: без сметы не с чем сравнивать факт. Создай смету —
-                появится план⇄факт и лестница прибыли.
-              </div>
-              <Button variant="primary" size="sm" onClick={() => addEstimateMutation.mutate()} disabled={addEstimateMutation.isPending}>
-                <Plus size={11} /> Создать смету
-              </Button>
-            </div>
-          ) : (
-            <>
-              {/* Подсказка: счёт/цена есть, оплат нет — похоже, заказчик тянет.
-                  Статус НЕ ставим сами — только предлагаем (решение Юры 28.07.2026). */}
-              {order?.awaiting_hint && (
-                <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap",
-                  background: "#FAF8F5", border: "1px solid #EDEBE6", padding: "10px 14px", marginBottom: 14 }}>
-                  <Warning size={13} style={{ color: "#B8860B", flexShrink: 0 }} />
-                  <span style={{ fontSize: 11, color: "#6B6355", flex: 1, minWidth: 160 }}>
-                    Счёт есть, оплат нет — похоже, заказ <b>ждёт оплаты</b>.
-                  </span>
-                  <Button size="sm" disabled={setStatusMutation.isPending}
-                    onClick={() => setStatusMutation.mutate("awaiting_payment")} style={{ fontSize: 11 }}>
-                    {setStatusMutation.isPending ? "..." : "Пометить «Ждёт оплаты»"}
-                  </Button>
-                </div>
-              )}
-              {/* Оплата по «ждущему» пришла — сигнал, не автопереход: частичная
-                  предоплата ещё не значит, что работа началась. */}
-              {order?.awaiting_paid_signal && (
-                <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap",
-                  background: "#F3F7F4", border: "1px solid #DCE8DF", padding: "10px 14px", marginBottom: 14 }}>
-                  <Warning size={13} style={{ color: "#4A7C59", flexShrink: 0 }} />
-                  <span style={{ fontSize: 11, color: "#6B6355", flex: 1, minWidth: 160 }}>
-                    <b>Оплата пришла</b> ({fmtMoney(paidTotal)}) — запускаем в производство?
-                  </span>
-                  <Button size="sm" variant="primary" disabled={setStatusMutation.isPending}
-                    onClick={() => setStatusMutation.mutate("in_production")} style={{ fontSize: 11 }}>
-                    {setStatusMutation.isPending ? "..." : "В производство"}
-                  </Button>
-                </div>
-              )}
-              {/* ТЗ 03.09.2026 п.2: оплачено целиком, остатков по обязательствам нет,
-                  а статус — «в производстве». Подсказка, не автопереход. */}
-              {order?.done_hint && (
-                <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap",
-                  background: "#F3F7F4", border: "1px solid #DCE8DF", padding: "10px 14px", marginBottom: 14 }}>
-                  <Warning size={13} style={{ color: "#4A7C59", flexShrink: 0 }} />
-                  <span style={{ fontSize: 11, color: "#6B6355", flex: 1, minWidth: 160 }}>
-                    Оплачено целиком — <b>похоже, заказ завершён</b>.
-                    {order.done_open_rest > 0 && <> По смете открыто {fmtMoney(order.done_open_rest)} без факта — при завершении решишь, списать или оставить долгом.</>}
-                  </span>
-                  <CompleteOrderButton orderId={id!} />
-                </div>
-              )}
-              {/* Остаток по обязательствам посчитать не удалось: подсказку «похоже,
-                  завершён» не показываем (тихий ноль читался бы как «остатков нет»),
-                  но и молчать нельзя — говорим прямо. */}
-              {order?.done_open_rest_unknown && (
-                <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap",
-                  background: "#FAF8F5", border: "1px solid #EDEBE6", padding: "10px 14px", marginBottom: 14 }}>
-                  <Warning size={13} style={{ color: "#E8592A", flexShrink: 0 }} />
-                  <span style={{ fontSize: 11, color: "#6B6355", flex: 1, minWidth: 160 }}>
-                    Оплачено целиком, но <b>остаток по обязательствам посчитать не удалось</b> —
-                    проверь обязательства заказа перед завершением.
-                  </span>
-                </div>
-              )}
-              {order?.plan_source === "draft" && (
-                <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap",
-                  background: "#FAF8F5", border: "1px solid #EDEBE6", padding: "10px 14px", marginBottom: 14 }}>
-                  <Warning size={13} style={{ color: "#E8592A", flexShrink: 0 }} />
-                  <span style={{ fontSize: 11, color: "#6B6355", flex: 1, minWidth: 160 }}>
-                    План — по <b>неутверждённой</b> смете.
-                  </span>
-                  {activeDraft && (
-                    <Button size="sm" variant="primary" disabled={approveSet.isPending}
-                      onClick={() => approveSet.mutate(activeDraft.id)} style={{ fontSize: 11 }}>
-                      {approveSet.isPending ? "..." : "Утвердить"}
-                    </Button>
-                  )}
-                </div>
-              )}
-              {/* У транзита разбивки по материалам/работам нет — себестоимость это
-                  выплата контрагенту, поэтому дуэль по категориям заменяется своим блоком */}
-              {order.transit
-                ? <TransitPanel transit={order.transit} tax={order.tax}
-                    taxPct={order.tax_pct} netProfit={order.net_profit} />
-                : <PlanFactDuel planFact={order.plan_fact} />}
+            {order.dossiers_summary
+              ? <Fold title="Чертежи и ведомости"><DossiersPanel orderId={id!} summary={order.dossiers_summary} /></Fold> : null}
               {/* Машинное время агентов (11.09.2026): у.е. — токены и часы по моделям;
                   рублями не считается, в себестоимость не входит. $ по тарифу — справочно */}
               {(order.machine_usage?.rows_n > 0 || (order.activity && order.activity !== "production")) && (
-                <div style={{ marginTop: 16, paddingTop: 12, borderTop: "1px solid #EDEBE6", fontSize: 12, color: "#6B6355", lineHeight: 1.6 }}>
-                  <SectionLabel>МАШИННОЕ ВРЕМЯ</SectionLabel>
+                <Fold title="Машинное время" note={order.machine_usage?.rows_n > 0 ? `${order.machine_usage.hours.toLocaleString("ru-RU", { maximumFractionDigits: 1 })} ч` : "нет"}>
+                  <div style={{ fontSize: 13, color: "#6B6355", lineHeight: 1.6 }}>
                   {order.machine_usage?.rows_n > 0 ? (
                     <div style={{ marginTop: 6 }}>
                       <span style={{ fontFamily: MONO, color: "#1A1A1A", fontWeight: 600 }}>
@@ -1359,22 +1029,29 @@ export default function OrderDetail() {
                       папки конструктора: {order.project_dirs.map((d: string) => <span key={d} style={{ fontFamily: MONO, background: "#F2EFE9", padding: "1px 6px", marginRight: 4 }}>{d}</span>)}
                     </div>
                   )}
-                </div>
+                </div></Fold>
               )}
-              <div style={{ marginTop: 20, paddingTop: 16, borderTop: "1px solid #EDEBE6" }}>
-                <div style={{ marginBottom: 12 }}><SectionLabel>ЛЕСТНИЦА ПРИБЫЛИ</SectionLabel></div>
-                <ProfitLadder order={order} paidTotal={paidTotal} />
-              </div>
-              <OrderTimeline orderId={id!} />
-            </>
-          )}
-        </div>
 
+            <Fold title="История"><OrderTimeline orderId={id!} /></Fold>
+          </div>
         </div>
       </div>
     </div>
 
+    {linkExpense && <LinkExpenseModal orderId={order.id} expense={linkExpense} lines={openLines}
+      onClose={() => setLinkExpense(null)} onDone={() => { setLinkExpense(null); invalidateFact(); }} />}
+    {draftDoc && <DraftModal order={order.id} onClose={() => setDraftDoc(false)} onCreated={docId => { setDraftDoc(false); navigate(`/closing-docs?doc=${docId}`); }} />}
     <NavigationGuardModal blocker={blocker} />
     </>
+  );
+}
+
+/** Строка «что ещё сделать» под главным действием. */
+function Todo({ text, action }: { text: React.ReactNode; action?: React.ReactNode }) {
+  const isMobile = useIsMobile();
+  return (
+    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, fontSize: 13, padding: isMobile ? "10px 16px" : "9px 28px", borderBottom: "1px solid #F2EFE9" }}>
+      <span>{text}</span>{action}
+    </div>
   );
 }

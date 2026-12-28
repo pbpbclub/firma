@@ -44,9 +44,13 @@ const inp: React.CSSProperties = {
   padding: "7px 10px", fontSize: 12, outline: "none", background: "transparent", color: "#1A1A1A",
 };
 
-export function ExpenseModal({ orderId, expense, existingExpenses = [], extras = [], onSave, onClose, saving }: {
+export function ExpenseModal({ orderId, expense, existingExpenses = [], extras = [], onSave, onClose, saving, defaults, note,
+}: {
   orderId: string;
   expense?: any;               // если передан — режим правки
+  // Новый расход с подставленными полями («Записать оплату» в «Мы должны»)
+  defaults?: { title?: string; amount?: number; master_id?: string; category?: string };
+  note?: React.ReactNode;      // пояснение над полями
   existingExpenses?: any[];    // траты заказа — для предупреждения о дубле
   extras?: any[];              // допработы заказа — трата может быть по допу, а не по смете
   onSave: (data: any) => void;
@@ -54,17 +58,17 @@ export function ExpenseModal({ orderId, expense, existingExpenses = [], extras =
   saving?: boolean;
 }) {
   const isMobile = useIsMobile();
-  const [title, setTitle]       = useState(expense?.title ?? "");
-  const [amount, setAmount]     = useState(expense?.amount != null ? String(expense.amount) : "");
+  const [title, setTitle]       = useState(expense?.title ?? defaults?.title ?? "");
+  const [amount, setAmount]     = useState(expense?.amount != null ? String(expense.amount) : defaults?.amount ? String(defaults.amount) : "");
   // Последняя категория запоминается по заказу: десять расходов «Работы» подряд
   // не должны требовать десяти переставлений чипа. Тот же приём, что у размера
   // страницы в пагинаторе (usePager с ключом localStorage).
   const catKey = `expense_cat_${orderId}`;
   const [category, setCategory] = useState<string>(() => {
-    if (expense?.category) return expense.category;
+    if (expense?.category || defaults?.category) return expense?.category ?? defaults?.category;
     try { return localStorage.getItem(catKey) || "material"; } catch { return "material"; }
   });
-  const [masterId, setMasterId] = useState(expense?.master_id ?? "");
+  const [masterId, setMasterId] = useState(expense?.master_id ?? defaults?.master_id ?? "");
   const [date, setDate]         = useState(expense?.expense_date ?? new Date().toISOString().slice(0, 10));
   const [creditorId, setCreditorId] = useState<string | null>(expense?.creditor_id ?? null);
   const [paySource, setPaySource] = useState(expense?.payment_source ?? "");
@@ -157,6 +161,7 @@ export function ExpenseModal({ orderId, expense, existingExpenses = [], extras =
       saveLabel={expense ? "Сохранить" : "Добавить"}
     >
       <div style={{ padding: "16px 24px 20px" }}>
+        {note && <div style={{ fontSize: 13, lineHeight: 1.45, color: "#6B6355", marginBottom: 14 }}>{note}</div>}
 
         <div style={lbl}>НАЗВАНИЕ</div>
         <input style={inp} autoFocus value={title} onChange={e => setTitle(e.target.value)}

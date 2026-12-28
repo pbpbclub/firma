@@ -150,6 +150,63 @@ def _dismissed_out_map(source: str) -> dict:
         conn.close()
 
 
+def _last_time_hints(items: list) -> dict:
+    """«Как в прошлый раз»: куда разнесли предыдущий платёж этому же получателю.
+
+    Только подсказка, ничего не пишет. Берётся последний разнесённый платёж р/с, и
+    лишь когда он целиком ушёл в один заказ, который ещё в производстве: заказ
+    закрыт или платёж делили — подсказки нет, пусть решает человек. Строка сметы
+    предлагается, если она та же, открыта и вмещает весь платёж."""
+    names = {(t["counterparty"] or "").strip().casefold() for t in items} - {""}
+    if not names:
+        return {}
+    fin = get_finance()
+    try:
+        who = {str(r["id"]): ((r["counterparty"] or "").strip().casefold(), r["date"] or "")
+               for r in fin.execute("SELECT id, counterparty, date FROM transactions WHERE direction = 'out'")}
+    finally:
+        fin.close()
+    conn = get_production()
+    try:
+        parts: dict = {}
+        for e in conn.execute(
+                """SELECT e.finance_tx_id AS tx, e.order_id, e.category, e.master_id, e.supplier, e.creditor_id,
+                          o.title, o.status, COALESCE(o.archived, 0) AS archived
+                     FROM expenses e LEFT JOIN orders o ON o.id = e.order_id
+                    WHERE e.finance_tx_id IS NOT NULL"""):
+            name = who.get(str(e["tx"]), ("", ""))[0]
+            if name in names:
+                parts.setdefault(name, {}).setdefault(str(e["tx"]), []).append(dict(e))
+        last = {}
+        for name, txs in parts.items():
+            rows = txs[max(txs, key=lambda i: (who[i][1], i))]
+            if len(rows) == 1 and rows[0]["order_id"] and rows[0]["status"] == "in_production" and not rows[0]["archived"]:
+                last[name] = rows[0]
+        if not last:
+            return {}
+        from obligations import coverage, effective_debt
+        cov = coverage(conn, list({e["order_id"] for e in last.values()}))
+        out = {}
+        for t in items:
+            e = last.get((t["counterparty"] or "").strip().casefold())
+            if not e:
+                continue
+            c = conn.execute("SELECT * FROM creditors WHERE id = ? AND status IN ('open','partial')",
+                             (e["creditor_id"],)).fetchone() if e["creditor_id"] else None
+            rest = effective_debt(c, cov.get(c["id"], {})) if c else 0
+            line = c if c and rest + 0.01 >= t["amount"] else None
+            title = conn.execute("SELECT title FROM estimate_lines WHERE id = ?",
+                                 (line["estimate_line_id"],)).fetchone() if line and line["estimate_line_id"] else None
+            out[t["id"]] = {"order_id": e["order_id"], "order_title": e["title"], "category": e["category"],
+                            "master_id": e["master_id"], "supplier": e["supplier"],
+                            "creditor_id": line["id"] if line else None,
+                            "line_rest": round(rest, 2) if line else None,
+                            "line_title": (title["title"] if title else line["name"]) if line else None}
+        return out
+    finally:
+        conn.close()
+
+
 @router.get("/inbox")
 def inbox(
     source: str = Query("bank", pattern="^(bank|zen)$"),
@@ -326,10 +383,34 @@ def inbox(
         finally:
             conn.close()
 
+    month = None
+    if source == "bank" and transaction_id is None:
+        # Подсказки — удобство: их сбой не должен ронять саму разноску.
+        try:
+            hints = _last_time_hints([t for t in out if not t["dismissed_reason"]]) if not degraded else {}
+        except Exception:
+            hints = {}
+        for t in out:
+            t["last_time"] = hints.get(t["id"])
+        # «Месяц разнесён на N %» — по тому же набору списаний, что и очередь (без
+        # налогов, своих переводов и комиссий). Только когда видна вся очередь.
+        if not (degraded or truncated or show_dismissed or search or date_from or date_to
+                or amount_min is not None or amount_max is not None):
+            ym = date.today().strftime("%Y-%m")
+            conn = get_finance()
+            try:
+                total = conn.execute(
+                    "SELECT COALESCE(SUM(amount), 0) FROM transactions WHERE direction = 'out' AND substr(date, 1, 7) = ?"
+                    f" AND NOT {TAX_TX_SQL} AND NOT {OWN_TRANSFER_SQL} AND NOT {BANK_FEE_SQL}", (ym,)).fetchone()[0]
+            finally:
+                conn.close()
+            left = sum(t["amount"] for t in out if (t["date"] or "")[:7] == ym)
+            month = {"month": ym, "total": round(total, 2), "left": round(left, 2), "done": round(total - left, 2)}
+
     # degraded: набор «уже разнесённых» неполный — часть строк может быть
     # ложно-свежей. UI обязан показать предупреждение вместо тихого списка.
     return {"items": out, "count": len(out), "truncated": truncated, "source": source,
-            "degraded": degraded}
+            "degraded": degraded, "month": month}
 
 
 class LinkZenExpense(BaseModel):

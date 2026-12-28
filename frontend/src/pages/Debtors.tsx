@@ -7,7 +7,11 @@ import { EmptyState } from "../components/ui/EmptyState";
 import { financeApi, zenmoneyApi, ordersApi, ledgerApi, snoozeApi, mastersApi } from "../api";
 import { LinkAmount } from "../components/money/LinkAmount";
 import { SnoozeModal } from "../components/money/SnoozeModal";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { OweList } from "../components/money/OweList";
+import { Fold } from "../components/ui/Fold";
+import { SegBar } from "../components/ui/SegBar";
+import { fmtMoney } from "../components/ui/format";
 import { Bank, X, Check, Plus, LinkSimple, BellSlash, ArrowCounterClockwise } from "@phosphor-icons/react";
 import { ColumnFilter, AmountFilter, PeriodFilter } from "../components/TableFilters";
 import { Modal, ConfirmModal } from "../components/ui/Modal";
@@ -25,11 +29,6 @@ import { Button } from "../components/ui/Button";
 
 const SANS = "inherit";
 
-// Полярность вкладки: деньги входят (in) / выходят (out) — задаёт цвет зоны.
-const TAB_POLARITY: Record<string, keyof typeof POLARITY> = {
-  debtors: "in", unallocated: "in", creditors: "out", fixed: "out",
-  ledger: "out", archive: "neutral",
-};
 
 // Общий хук «убрать из актуального» для трёх вкладок: одна модалка, один вызов.
 function useSnooze(kind: "creditor" | "receivable" | "order", invalidate: string[]) {
@@ -343,7 +342,7 @@ function PayCreditorModal({ item, onClose }: { item: any; onClose: () => void })
 
 // ── Вкладка: дебиторка ─────────────────────────────────────────────────────
 
-const debtorCols = "28px 2fr 1fr 130px 150px 130px 100px 28px";
+const debtorCols = "28px 2fr 1fr 130px 150px 130px 132px 48px";
 
 function DebtorsTab() {
   const isMobile = useIsMobile();
@@ -391,7 +390,8 @@ function DebtorsTab() {
     if (debtMax) r = r.filter((d: any) => (d.debt || 0) <= parseFloat(debtMax));
     if (dlFrom) r = r.filter((d: any) => d.deadline && d.deadline.slice(0, 10) >= dlFrom);
     if (dlTo) r = r.filter((d: any) => d.deadline && d.deadline.slice(0, 10) <= dlTo);
-    return r;
+    // Первым — тот, у кого срок сдачи раньше, а не тот, кто должен больше (28.12.2026)
+    return [...r].sort((a: any, b: any) => (a.deadline || "9").localeCompare(b.deadline || "9") || (b.debt || 0) - (a.debt || 0));
   }, [items, statusFilter, clientFilter, orderFilter, planMin, planMax, paidMin, paidMax, debtMin, debtMax, dlFrom, dlTo]);
 
   const total     = filtered.reduce((s: number, r: any) => s + (r.debt || 0), 0);
@@ -468,13 +468,16 @@ function DebtorsTab() {
         <>
           {filtered.map((d: any, i: number) => {
             const rowId = String(d.id || d.number || i);
+            // Акцент один: первый в списке, и только если срок сдачи уже прошёл.
+            const first = i === 0 && !!d.deadline && d.deadline.slice(0, 10) < new Date().toISOString().slice(0, 10);
+            const paidBar = <div title="Сколько клиент уже заплатил" style={{ maxWidth: 110, marginTop: 5 }}><SegBar height={6} total={d.price_plan || 0} segments={[{ value: Math.min(d.paid_total || 0, d.price_plan || 0), color: "#98B8A1" }]} /></div>;
             return isMobile ? (
-              <RowCard key={i} onClick={() => navigate(`/orders/${d.number}`)}
-                title={d.customer_name || "—"} sub={d.title}
-                right={<span style={{ color: debtColor(d.debt, "in") }}>{fmt(d.debt)}</span>}
+              <RowCard key={i} onClick={() => navigate(`/orders/${d.number}`)} tint={first ? "#FFF8F5" : undefined}
+                title={<>{first && <div style={{ ...T.colLabel, color: "#6B6355", marginBottom: 2 }}>Получить первым</div>}{d.customer_name || "—"}</>} sub={d.title}
+                right={<span style={{ color: debtColor(d.debt, "in"), fontSize: first ? 20 : undefined, fontWeight: first ? 700 : undefined }}>{fmt(d.debt)}</span>}
                 rightSub={<>из {fmt(d.price_plan)}</>}
                 badge={<><span style={{ fontSize: 11, color: "#6B6355" }}>{d.status_label || d.status}</span><DeadlinePill date={d.deadline} /></>}
-                meta={<>оплачено <span style={{ color: "#4A7C59", fontFamily: MONO }}>{fmt(d.paid_total)}</span></>}
+                meta={<>оплачено <span style={{ color: "#4A7C59", fontFamily: MONO }}>{fmtMoney(d.paid_total)}</span>{paidBar}</>}
                 trailing={<IconButton icon={LinkSimple} title="Связать с транзакцией" size={36} iconSize={15}
                   color={d.finance_tx_id ? "#4A7C59" : "#C8C0B0"} onClick={e => { e.stopPropagation(); setLinkItem(d); }} />}
                 actions={<IconButton icon={BellSlash} title="Убрать из актуального" size={36} iconSize={15} color="#A89070"
@@ -489,25 +492,27 @@ function DebtorsTab() {
                 padding: "13px 28px", borderBottom: "1px solid #F2EFE9",
                 cursor: "pointer", alignItems: "center", transition: "background 0.1s",
                 fontFamily: MONO, fontVariantNumeric: "tabular-nums",
-                background: selectedIds.has(rowId) ? "#FFF8F5" : "transparent",
+                background: first || selectedIds.has(rowId) ? "#FFF8F5" : "transparent",
               }}
-              onMouseEnter={(e) => { if (!selectedIds.has(rowId)) e.currentTarget.style.background = "#FAF8F5"; }}
-              onMouseLeave={(e) => { if (!selectedIds.has(rowId)) e.currentTarget.style.background = "transparent"; }}
+              onMouseEnter={(e) => { if (!first && !selectedIds.has(rowId)) e.currentTarget.style.background = "#FAF8F5"; }}
+              onMouseLeave={(e) => { if (!first && !selectedIds.has(rowId)) e.currentTarget.style.background = "transparent"; }}
             >
               <div style={{ display: "flex", alignItems: "center" }}>
                 <Checkbox checked={selectedIds.has(rowId)} onChange={() => toggleSelect(rowId)} />
               </div>
               <div style={{ fontFamily: SANS }}>
+                {first && <div style={{ ...T.colLabel, color: "#6B6355", marginBottom: 2 }}>Получить первым</div>}
                 <div style={{ fontSize: 13, fontWeight: 500, color: "#1A1A1A" }}>{d.customer_name || "—"}</div>
-                <div style={{ fontSize: 11, color: "#A89070", marginTop: 2 }}>{d.title}</div>
+                <div style={{ fontSize: 11, color: "#6B6355", marginTop: 2 }}>{d.title}</div>
               </div>
               <div style={{ fontSize: 12, color: "#6B6355", fontFamily: SANS }}>{d.status_label || d.status}</div>
               <div style={{ fontSize: 13, color: "#1A1A1A" }}>{fmt(d.price_plan)}</div>
-              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                <span style={{ fontSize: 13, color: "#4A7C59" }}>{fmt(d.paid_total)}</span>
-                {d.paid_bank > 0 && <Bank size={11} style={{ color: "#4A7C59" }} />}
+              <div>
+                <span style={{ fontSize: 13, color: "#4A7C59" }}>{fmtMoney(d.paid_total)}</span>
+                {d.paid_bank > 0 && <Bank size={11} style={{ color: "#4A7C59", marginLeft: 6 }} />}
+                {paidBar}
               </div>
-              <div style={{ fontSize: 13, fontWeight: 700, color: debtColor(d.debt, "in") }}>{fmt(d.debt)}</div>
+              <div style={{ fontSize: first ? 20 : 13, fontWeight: 700, color: debtColor(d.debt, "in") }}>{fmt(d.debt)}</div>
               <div><DeadlinePill date={d.deadline} /></div>
               <div style={{ display: "flex", justifyContent: "center", gap: 2 }}>
                 <IconButton icon={LinkSimple} title="Связать с транзакцией" size={24} iconSize={13}
@@ -1827,308 +1832,99 @@ function FixedTab() {
 
 // ── Главная страница ────────────────────────────────────────────────────────
 
-/** Сальдо по всем подрядчикам одним экраном (GET /api/ledger/balances).
- *
- *  Рядом с «Мы должны» намеренно: там обязательства по сметам — ПЛАН закупок,
- *  здесь лицевой счёт — сколько мы должны мастеру НА САМОМ ДЕЛЕ, с учётом
- *  выданных авансов, зачётов и оплат за него третьим лицам. Две разные цифры,
- *  и вторую до сих пор можно было увидеть только по одному подрядчику за раз. */
-function LedgerTab() {
-  const navigate = useNavigate();
-  const { data, isLoading, error, isError } = useQuery({
-    queryKey: ["ledger-balances"],
-    queryFn: () => ledgerApi.balances(),
-  });
-  if (isError) return <QueryError error={error} what="сальдо подрядчиков" />;
-  if (isLoading) return <Loading />;
-  const items: any[] = data?.items ?? [];
-  if (!items.length) return <EmptyState compact title="Никому не должны" hint="и авансов у мастеров нет" />;
-  // Три состояния сальдо с бэка (ТЗ 03.09.2026, п.6): we_owe — долг, advance —
-  // настоящий аванс (явно помечен), unallocated — минус без начислений: дырка в
-  // разноске, не деньги. Последнее — ниже и мельче, в суммы не идёт.
-  // Роли (п.5): исполнители и поставщики — «Мы должны»; партнёры и накладные —
-  // свои секции, в we_owe не входят (доля партнёра считается от прибыли проекта).
-  const core = (m: any) => m.kind === "contractor" || m.kind === "supplier";
-  const owe = items.filter((m: any) => m.state === "we_owe" && core(m));
-  const partners = items.filter((m: any) => m.state === "we_owe" && m.kind === "partner");
-  const overhead = items.filter((m: any) => m.state === "we_owe" && m.kind === "overhead");
-  const adv = items.filter((m: any) => m.state === "advance");
-  const unalloc = items.filter((m: any) => m.state === "unallocated");
-
-  const COLS = "1.6fr 110px 110px 110px 100px 120px 120px";
-  const head: React.CSSProperties = { fontSize: 10, color: "#A89070", letterSpacing: "0.04em", textAlign: "right" };
-  const cell: React.CSSProperties = { fontSize: 12, textAlign: "right", fontFamily: MONO, fontVariantNumeric: "tabular-nums" };
-
-  const rows = (list: any[]) => list.map((m: any) => (
-    <div key={m.master_id} onClick={() => navigate(`/wiki/contractors/${m.master_id}`)}
-      style={{ display: "grid", gridTemplateColumns: COLS, gap: "0 14px", padding: "10px 0",
-               borderBottom: "1px solid #F7F5F1", cursor: "pointer", alignItems: "baseline" }}
-      onMouseEnter={e => { e.currentTarget.style.background = "#FAF8F5"; }}
-      onMouseLeave={e => { e.currentTarget.style.background = "transparent"; }}>
-      <span style={{ fontSize: 13, color: "#1A1A1A" }}>
-        {m.name}
-        {m.role && <span style={{ fontSize: 10, color: "#A89070" }}> · {m.role}</span>}
-      </span>
-      <span style={{ ...cell, color: "#6B6355" }}>
-        {fmt(m.accrued)}
-        {m.plan_open > 0 && (
-          <div title="Из начисленного — план открытых строк смет (прикидка до сверки)"
-               style={{ fontSize: 9, color: "#B8860B", fontFamily: SANS }}>план {fmt(m.plan_open)}</div>
-        )}
-      </span>
-      <span style={{ ...cell, color: "#6B6355" }}>
-        {fmt(m.paid + (m.advance || 0))}
-        {m.advance > 0 && <div style={{ fontSize: 9, color: "#4A7C59", fontFamily: SANS }}>аванс {fmt(m.advance)}</div>}
-      </span>
-      <span style={{ ...cell, color: m.third_party ? "#6B6355" : "#C8C0B0" }}>{m.third_party ? fmt(m.third_party) : "—"}</span>
-      <span style={{ ...cell, color: m.offset ? "#6B6355" : "#C8C0B0" }}>{m.offset ? fmt(m.offset) : "—"}</span>
-      <span style={{ ...cell, color: m.accepted ? "#A89070" : "#C8C0B0" }}>{m.accepted ? fmt(m.accepted) : "—"}</span>
-      <span style={{ ...cell, fontWeight: 700,
-        color: m.state === "we_owe" ? "#8B3A3A" : m.state === "advance" ? "#4A7C59" : "#A89070" }}>
-        {fmt(m.balance)}
-      </span>
-    </div>
-  ));
-  const headRow = (
-    <div style={{ display: "grid", gridTemplateColumns: COLS, gap: "0 14px", padding: "8px 0",
-                  borderBottom: "1px solid #EDEBE6" }}>
-      <span style={{ fontSize: 10, color: "#A89070", letterSpacing: "0.04em" }}>ПОДРЯДЧИК</span>
-      <span style={head}>НАЧИСЛЕНО</span>
-      <span style={head}>ВЫПЛАЧЕНО</span>
-      <span style={head}>ЗА НЕГО</span>
-      <span style={head}>ЗАЧТЕНО</span>
-      <span style={{ ...head }} title="Работы приняты, но закрыты авансом или зачётом либо ещё не оплачены. В сальдо не входит.">ПРИНЯТО</span>
-      <span style={head}>САЛЬДО</span>
-    </div>
-  );
-
-  return (
-    <div style={{ padding: "0 28px 40px" }}>
-      <div style={{ margin: "12px 0 0", padding: "11px 14px", background: "#FAF8F5",
-                    borderLeft: "3px solid #EDEBE6", fontSize: 12, color: "#6B6355", lineHeight: 1.5 }}>
-        Долг перед человеком — одно число: сальдо лицевого счёта. Начислено (сверенные суммы
-        и план открытых строк смет) минус выплачено, зачтено и оплачено за него. Плюс — мы
-        должны мастеру, минус — у него наш аванс. «Осталось потратить» — соседняя вкладка,
-        это прогноз по сметам, не долг.
-      </div>
-
-      <div style={{ display: "flex", gap: 36, margin: "18px 0 14px", flexWrap: "wrap" }}>
-        <div>
-          <div style={{ fontSize: 10, color: "#A89070", letterSpacing: "0.04em" }}>МЫ ДОЛЖНЫ</div>
-          <div style={{ fontSize: 20, fontWeight: 700, fontFamily: MONO, color: "#8B3A3A" }}>{fmt(data?.we_owe)}</div>
-        </div>
-        <div>
-          <div style={{ fontSize: 10, color: "#A89070", letterSpacing: "0.04em" }}>АВАНСЫ У МАСТЕРОВ</div>
-          <div style={{ fontSize: 20, fontWeight: 700, fontFamily: MONO, color: "#4A7C59" }}>{fmt(data?.they_owe)}</div>
-        </div>
-        {(data?.unallocated_total ?? 0) > 0 && (
-          <div title="Выплачено больше, чем начислено, и аванс не помечен — работа не заведена. Это дырка в разноске, не деньги.">
-            <div style={{ fontSize: 10, color: "#A89070", letterSpacing: "0.04em" }}>ТРЕБУЕТ РАЗНОСКИ</div>
-            <div style={{ fontSize: 20, fontWeight: 700, fontFamily: MONO, color: "#A89070" }}>{fmt(data?.unallocated_total)}</div>
-          </div>
-        )}
-      </div>
-
-      {owe.length > 0 ? (<>{headRow}{rows(owe)}</>) : (
-        <div style={{ padding: "14px 0", fontSize: 12, color: "#6B6355" }}>Долгов перед подрядчиками нет.</div>
-      )}
-
-      {partners.length > 0 && (
-        <>
-          <div style={{ fontSize: 10, color: "#A89070", letterSpacing: "0.04em", margin: "24px 0 0" }}>
-            ПАРТНЁРЫ — доля от прибыли проекта, появляется в долге после расчёта прибыли · {fmt(data?.partners_total)}
-          </div>
-          {headRow}{rows(partners)}
-        </>
-      )}
-      {overhead.length > 0 && (
-        <>
-          <div style={{ fontSize: 10, color: "#A89070", letterSpacing: "0.04em", margin: "24px 0 0" }}>
-            НАКЛАДНЫЕ — аренда, связь, бухгалтерия: не долг подрядчику · {fmt(data?.overhead_total)}
-          </div>
-          {headRow}{rows(overhead)}
-        </>
-      )}
-      {adv.length > 0 && (
-        <>
-          <div style={{ fontSize: 10, color: "#4A7C59", letterSpacing: "0.04em", margin: "24px 0 0" }}>АВАНСЫ У МАСТЕРОВ — деньги отданы вперёд, работа впереди</div>
-          {headRow}{rows(adv)}
-        </>
-      )}
-
-      {unalloc.length > 0 && (
-        <>
-          <div style={{ fontSize: 10, color: "#A89070", letterSpacing: "0.04em", margin: "24px 0 0" }}>
-            ТРЕБУЕТ РАЗНОСКИ — выплачено, работа не заведена
-          </div>
-          <div style={{ fontSize: 11, color: "#A89070", margin: "4px 0 0", lineHeight: 1.5 }}>
-            Минус без начислений — не аванс: работы сделаны и оплачены, а начисление не завели. Заведи
-            начисление в карточке подрядчика или пометь выплату авансом.
-          </div>
-          {headRow}{rows(unalloc)}
-        </>
-      )}
-    </div>
-  );
-}
-
+type View = "debtors" | "ledger" | "creditors" | "archive";
+const VIEWS: View[] = ["debtors", "ledger", "creditors", "archive"];
 
 export default function Debtors() {
   const isMobile = useIsMobile();
   const navigate = useNavigate();
-  const [tab, setTab] = useState<"debtors" | "unallocated" | "creditors" | "ledger" | "fixed" | "archive">("debtors");
-  const [addCreditorOpen, setAddCreditorOpen] = useState(false);
-  const [addReceivableOpen, setAddReceivableOpen] = useState(false);
-  const [addFixedOpen, setAddFixedOpen] = useState(false);
+  // Экран — одно значение, живёт в адресе: ссылкой можно открыть сразу нужную сумму.
+  const [params, setParams] = useSearchParams();
+  const view: View = VIEWS.find(v => v === params.get("view")) ?? "ledger";
+  const go = (v: View) => setParams(v === "ledger" ? {} : { view: v }, { replace: true });
+  const [adding, setAdding] = useState<"creditor" | "receivable" | "fixed" | null>(null);
 
   const { data: debtData } = useQuery({ queryKey: ["debtors"], queryFn: financeApi.debtors });
   const { data: credData } = useQuery({ queryKey: ["creditors"], queryFn: () => financeApi.creditors() });
   const { data: recData }  = useQuery({ queryKey: ["receivables"], queryFn: financeApi.receivables });
   const { data: ledData }  = useQuery({ queryKey: ["ledger-balances"], queryFn: () => ledgerApi.balances() });
 
-  // В сальдо идут только долги по ЗАКАЗАМ: счета из вики — параллельный учёт
-  // тех же денег (Ануш ORD-015, Винзавод/Мирра), сложение считало их дважды.
-  // Счета показываем отдельной подписью и на своей вкладке (решение Юры 04.08.2026).
-  const receivable = debtData?.total ?? 0;
-  const unallocated = recData?.total_debt ?? 0;
-  // «Мы должны» — ОДНО число на человека: сальдо лицевого счёта (ТЗ 03.09.2026).
-  // Обязательства смет — план закупок, они рядом золотом и в сальдо не входят:
-  // начисления лицевого счёта строятся из тех же строк, складывать — считать дважды.
-  const payable    = ledData?.we_owe ?? 0;
-  const planRest   = credData?.plan_rest_total ?? 0;
-  const openRecCount = recData?.open_items?.length ?? 0;
-
-  const TABS = [
-    { id: "debtors",     label: "Нам должны" },
-    // Лицевые счета: реальный долг мастеру с учётом авансов, зачётов и оплат за него.
-    { id: "ledger",      label: "Мы должны" },
-    // Обязательства смет по заказам в работе — прогноз трат, не долг.
-    { id: "creditors",   label: "Осталось потратить" },
-    { id: "fixed",       label: "Постоянные" },
-    { id: "unallocated", label: openRecCount > 0 ? `Нераспределённые (${openRecCount})` : "Нераспределённые" },
-    // Заглушённое с причиной и датой возврата (п.7) — вне сумм, но не удалено
-    { id: "archive",     label: "Архив" },
+  // «Нам должны» — только долги по ЗАКАЗАМ: счета из вики — параллельный учёт тех же
+  // денег, сложение считало их дважды (решение Юры 04.08.2026). «Мы должны» — сальдо
+  // лицевых счетов, одно число на человека (ТЗ 03.09.2026). «Осталось потратить» —
+  // прогноз по сметам: золотой, в долг не входит.
+  const receivable = debtData?.total, payable = ledData?.we_owe, planRest = credData?.plan_rest_total;
+  const scale = Math.max(receivable ?? 0, payable ?? 0, planRest ?? 0);
+  const openRec: any[] = recData?.open_items ?? [];
+  const core = (ledData?.items ?? []).filter((m: any) => m.state === "we_owe" && ["contractor", "supplier"].includes(m.kind)).length;
+  const net = receivable != null && payable != null ? receivable - payable : null;
+  const cards = [
+    { id: "debtors" as View, label: "Нам должны", value: receivable, color: POLARITY.in.color, tint: POLARITY.in.tint, big: true,
+      sub: net == null ? "" : `заказов: ${debtData?.items?.length ?? 0}, на ${fmtMoney(Math.abs(net))} ${net >= 0 ? "больше" : "меньше"}, чем должны мы` },
+    { id: "ledger" as View, label: "Мы должны", value: payable, color: POLARITY.out.color, tint: POLARITY.out.tint, big: true, sub: ledData ? `исполнителей: ${core}` : "" },
+    { id: "creditors" as View, label: "Осталось потратить", value: planRest, color: "#B8860B", tint: "#FBF7EF", big: false, sub: "прогноз по сметам, не долг" },
   ];
+  const onAdd = { debtors: () => navigate("/orders"), creditors: () => setAdding("creditor"), ledger: () => setAdding("creditor"), archive: null }[view];
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
-
-      {/* Header */}
-      <div style={{ padding: isMobile ? "16px 16px 0" : "24px 28px 0", borderBottom: "1px solid #EDEBE6", flexShrink: 0 }}>
-        <div style={{ ...T.pageTitle, fontSize: isMobile ? 22 : 26, marginBottom: 16 }}>Обязательства</div>
-
-        {/* Сигнатура «весы обязательств»: входящий поток · чистая позиция · исходящий */}
-        <div style={{
-          display: "grid", gridTemplateColumns: isMobile ? "1fr 1fr" : "1fr auto 1fr", alignItems: "stretch",
-          border: "1px solid #EDEBE6", marginBottom: isMobile ? 14 : 20,
-        }}>
-          {/* Нам должны — деньги входят */}
-          <div style={{ borderLeft: `3px solid ${POLARITY.in.rail}`, background: POLARITY.in.tint, padding: isMobile ? "12px 14px" : "14px 18px" }}>
-            <div style={{ ...T.sectionLabel, color: POLARITY.in.color, display: "flex", alignItems: "center", gap: 6 }}>
-              Нам должны <span style={{ fontSize: 13 }}>→</span>
-            </div>
-            <div style={{ ...T.hero, color: POLARITY.in.color, marginTop: 6 }}>{fmt(receivable)}</div>
-            {unallocated > 0 && (
-              <button type="button" onClick={() => setTab("unallocated")}
-                title="Счета из вики: тот же клиент может быть и в заказах — сверь, прежде чем складывать"
-                style={{ marginTop: 4, padding: 0, background: "none", border: "none", cursor: "pointer",
-                         fontSize: 11, color: "#A89070", fontFamily: "inherit", textAlign: "left" }}>
-                + счета, ещё не разнесённые по заказам: {fmt(unallocated)}
-              </button>
-            )}
-          </div>
-
-          {/* Чистая позиция */}
-          {(() => {
-            const net = receivable - payable;
-            const c = net >= 0 ? POLARITY.in.color : POLARITY.out.color;
-            return (
-              <div style={{ padding: isMobile ? "10px 16px" : "14px 24px", textAlign: "center", borderLeft: isMobile ? "none" : "1px solid #EDEBE6", borderRight: isMobile ? "none" : "1px solid #EDEBE6", borderTop: isMobile ? "1px solid #EDEBE6" : "none", display: "flex", flexDirection: "column", justifyContent: "center", minWidth: isMobile ? 0 : 160, gridColumn: isMobile ? "1 / -1" : undefined, gridRow: isMobile ? 2 : undefined }}>
-                <div style={{ ...T.colLabel }}>Чистая позиция</div>
-                <div style={{ ...T.num, fontSize: 20, fontWeight: 700, color: c, marginTop: 6 }}>
-                  {net >= 0 ? "+" : "−"}{fmt(Math.abs(net))}
-                </div>
-              </div>
-            );
-          })()}
-
-          {/* Мы должны — деньги выходят */}
-          <div style={{ borderRight: `3px solid ${POLARITY.out.rail}`, background: POLARITY.out.tint, padding: isMobile ? "12px 14px" : "14px 18px", textAlign: "right", gridRow: isMobile ? 1 : undefined, gridColumn: isMobile ? 2 : undefined }}>
-            <div style={{ ...T.sectionLabel, color: POLARITY.out.color, display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 6 }}>
-              <span style={{ fontSize: 13 }}>←</span> Мы должны
-            </div>
-            <div style={{ ...T.hero, color: POLARITY.out.color, marginTop: 6 }}>{fmt(payable)}</div>
-            {planRest > 0 && (
-              <button type="button" onClick={() => setTab("creditors")}
-                title="План закупок и работ по заказам в производстве за вычетом факта. Прогноз, не долг: в сальдо не входит"
-                style={{ marginTop: 4, padding: 0, background: "none", border: "none", cursor: "pointer",
-                         fontSize: 11, color: "#B8860B", fontFamily: "inherit", textAlign: "right" }}>
-                + осталось потратить по заказам в работе: {fmt(planRest)}
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Tabs — активная тонируется в свой полярный цвет */}
-        <div style={{ display: "flex", gap: isMobile ? 18 : 24, ...(isMobile ? M.tabStrip : null) }}>
-          {TABS.map((t) => {
-            const pol = POLARITY[TAB_POLARITY[t.id]];
-            const active = tab === t.id;
-            return (
-              <button type="button"
-                key={t.id}
-                onClick={() => setTab(t.id as any)}
-                style={{
-                  fontSize: 13, padding: "0 0 12px",
-                  border: "none", background: "none", cursor: "pointer",
-                  color: active ? pol.color : "#A89070",
-                  fontWeight: active ? 700 : 400,
-                  borderBottom: active ? `2px solid ${pol.rail}` : "2px solid transparent",
-                  marginBottom: -1, transition: "color 0.15s",
-                }}
-              >
-                {t.label}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Modals */}
-      {addCreditorOpen && <AddCreditorModal onClose={() => setAddCreditorOpen(false)} />}
-      {addReceivableOpen && <AddReceivableModal onClose={() => setAddReceivableOpen(false)} />}
-      {addFixedOpen && <AddFixedModal onClose={() => setAddFixedOpen(false)} />}
-
-      {/* Toolbar */}
-      <div style={{ padding: isMobile ? "10px 16px" : "12px 28px", borderBottom: "1px solid #EDEBE6", display: "flex", justifyContent: "flex-end", flexShrink: 0 }}>
-        {(() => {
-          const onAdd = {
-            debtors: () => navigate("/orders"),
-            creditors: () => setAddCreditorOpen(true),
-            fixed: () => setAddFixedOpen(true),
-            unallocated: () => setAddReceivableOpen(true),
-            // Расчёты — сводка только на чтение: аванс, зачёт и оплату за подрядчика
-            // заводят в его карточке, чтобы оба входа писали одну строку.
-            ledger: null,
-            archive: null,
-          }[tab];
-          if (!onAdd) return null;
-          return (
-            <Button variant="primary" size="sm" onClick={onAdd}>
-              <Plus size={13} weight="bold" /> Добавить
-            </Button>
-          );
-        })()}
-      </div>
-
-      {/* Content */}
       <div style={{ flex: 1, overflowY: "auto" }}>
-        {tab === "debtors" && <DebtorsTab />}
-        {tab === "unallocated" && <HScroll><UnallocatedTab /></HScroll>}
-        {tab === "creditors" && <CreditorsTab />}
-        {tab === "ledger" && <HScroll><LedgerTab /></HScroll>}
-        {tab === "fixed" && <HScroll><FixedTab /></HScroll>}
-        {tab === "archive" && <ArchiveTab />}
+        <div style={{ padding: isMobile ? "16px 16px 12px" : "24px 28px 16px" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap", marginBottom: 16 }}>
+            <div style={{ ...T.pageTitle, fontSize: isMobile ? 22 : 26 }}>Обязательства</div>
+            <div style={{ display: "flex", gap: 8 }}>
+              <Button size="sm" style={{ fontSize: 13, ...(view === "archive" ? { background: "#1A1A1A", color: "#fff", borderColor: "#1A1A1A" } : null) }}
+                aria-pressed={view === "archive"} onClick={() => go(view === "archive" ? "ledger" : "archive")}>Архив</Button>
+              {onAdd && <Button size="sm" style={{ fontSize: 13 }} onClick={onAdd}><Plus size={12} /> Добавить</Button>}
+            </div>
+          </div>
+          {/* Три суммы — они же переключатели списка. Полосы в одном масштабе. */}
+          <div role="tablist" style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr 1fr" : "repeat(3, 1fr)", border: "1px solid #EDEBE6" }}>
+            {cards.map((c, i) => {
+              const on = view === c.id;
+              return (
+                <button type="button" role="tab" aria-selected={on} key={c.id} onClick={() => go(c.id)}
+                  style={{ textAlign: "left", fontFamily: "inherit", cursor: "pointer", padding: isMobile ? "12px 14px" : "14px 18px 16px", background: on ? c.tint : "#fff", border: "none",
+                           borderLeft: i > 0 && !(isMobile && i === 2) ? "1px solid #EDEBE6" : "none", borderTop: isMobile && i === 2 ? "1px solid #EDEBE6" : "none",
+                           boxShadow: on ? "inset 0 -3px 0 #E8592A" : "none", gridColumn: isMobile && i === 2 ? "1 / -1" : undefined, display: "flex", flexDirection: "column" }}>
+                  <span style={{ ...T.colLabel, color: c.color }}>{c.label}</span>
+                  <span style={{ ...T.hero, fontSize: isMobile ? 20 : c.big ? 30 : 20, color: c.value ? c.color : "#6B6355", margin: "8px 0 10px", lineHeight: "32px" }}>{c.value == null ? "…" : fmtMoney(c.value)}</span>
+                  <span style={{ display: "block", width: "100%" }}><SegBar height={6} total={scale} track="transparent" segments={[{ value: c.value ?? 0, color: c.color }]} /></span>
+                  <span style={{ fontSize: 11, color: "#6B6355", marginTop: 8, lineHeight: 1.4 }}>{c.sub}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {adding === "creditor" && <AddCreditorModal onClose={() => setAdding(null)} />}
+        {adding === "receivable" && <AddReceivableModal onClose={() => setAdding(null)} />}
+        {adding === "fixed" && <AddFixedModal onClose={() => setAdding(null)} />}
+
+        {view === "debtors" && <>
+          <DebtorsTab />
+          <div style={{ marginTop: 24, borderTop: "1px solid #F2EFE9" }}>
+            <Fold title="Счета, не разнесённые по заказам" sub="тот же клиент может быть и в заказах: сверь, прежде чем складывать" padX={isMobile ? 16 : 28}
+              note={openRec.length ? `${openRec.length}, ${fmtMoney(recData?.total_debt ?? 0)}` : "нет"}>
+              <Button size="sm" style={{ fontSize: 13, marginBottom: 8 }} onClick={() => setAdding("receivable")}><Plus size={12} /> Счёт</Button>
+              <div style={{ margin: isMobile ? "0 -16px" : "0 -28px" }}><HScroll><UnallocatedTab /></HScroll></div>
+            </Fold>
+          </div>
+        </>}
+        {view === "ledger" && <>
+          <OweList />
+          {/* Свёрнуто: раскрытие начисляет месяцы по календарю (GET /fixed-obligations),
+              поэтому просто зайти на экран для этого мало — как и раньше с вкладкой. */}
+          <div style={{ marginTop: 20, borderTop: "1px solid #F2EFE9" }}>
+            <Fold title="Постоянные платежи" sub="аренда, связь: в сумму долга не входят" padX={isMobile ? 16 : 28}>
+              <Button size="sm" style={{ fontSize: 13, marginBottom: 8 }} onClick={() => setAdding("fixed")}><Plus size={12} /> Постоянный платёж</Button>
+              <div style={{ margin: isMobile ? "0 -16px" : "0 -28px" }}><HScroll><FixedTab /></HScroll></div>
+            </Fold>
+          </div>
+        </>}
+        {view === "creditors" && <CreditorsTab />}
+        {view === "archive" && <ArchiveTab />}
+        <div style={{ height: 32 }} />
       </div>
     </div>
   );
