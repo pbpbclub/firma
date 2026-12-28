@@ -1840,8 +1840,10 @@ export default function Debtors() {
   const navigate = useNavigate();
   // Экран — одно значение, живёт в адресе: ссылкой можно открыть сразу нужную сумму.
   const [params, setParams] = useSearchParams();
-  const view: View = VIEWS.find(v => v === params.get("view")) ?? "ledger";
-  const go = (v: View) => setParams(v === "ledger" ? {} : { view: v }, { replace: true });
+  // Голый /debtors — «Нам должны»: так сюда ведут «Дебиторка» и «Нам должны» с главной.
+  // Меню открывает «Мы должны» явной ссылкой (nav.ts).
+  const view: View = VIEWS.find(v => v === params.get("view")) ?? "debtors";
+  const go = (v: View) => setParams({ view: v }, { replace: true });
   const [adding, setAdding] = useState<"creditor" | "receivable" | "fixed" | null>(null);
 
   const { data: debtData } = useQuery({ queryKey: ["debtors"], queryFn: financeApi.debtors });

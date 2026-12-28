@@ -25,7 +25,7 @@ export function MobileShell({ children }: { children: ReactNode }) {
   const visible = navFor(user);
   const tabs = MOBILE_TABS.map(to => visible.find(n => n.to === to)!).filter(Boolean);
   const rest = visible.filter(n => !MOBILE_TABS.includes(n.to));
-  const moreActive = rest.some(n => location.pathname.startsWith(n.to)) || location.pathname === "/admin";
+  const moreActive = rest.some(n => location.pathname.startsWith(n.to.split("?")[0])) || location.pathname === "/admin";
 
   return (
     <div style={{ height: "100dvh", display: "flex", flexDirection: "column", background: "#FFFFFF" }}>

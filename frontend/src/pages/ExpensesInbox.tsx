@@ -142,6 +142,8 @@ function AllocRow({ tx, onDone }: { tx: any; onDone: () => void }) {
     order_id: tx.last_time.order_id, amount: String(tx.amount), category: tx.last_time.category,
     master_id: tx.last_time.master_id || "", creditor_id: tx.last_time.creditor_id ?? null }] : []);
   const [more, setMore] = useState(false);
+  // Мастера, угаданного по похожести, запоминаем правилом только после того, как человек его увидел.
+  const [payeeSeen, setPayeeSeen] = useState(tx.match_source !== "suggest");
   const [find, setFind] = useState("");
   const [error, setError] = useState("");
   // Получатель платежа (уровень транзакции). Из правила — уверенно; из похожести —
@@ -195,7 +197,8 @@ function AllocRow({ tx, onDone }: { tx: any; onDone: () => void }) {
       });
       // Запомнить плательщика: строка банка → контрагент (правило на будущее).
       // Если уже сохранено кнопкой — повторно не пишем.
-      if (!ruleSaved && payeeMaster && payeeStr) {
+      // Строка записана на другого человека — правило было бы не о том, не пишем.
+      if (!ruleSaved && payeeMaster && payeeStr && payeeSeen && allocs.every(a => !a.master_id || a.master_id === payeeMaster)) {
         try {
           await payeeRulesApi.create({
             pattern: payeeStr, match_type: "exact",
@@ -384,7 +387,7 @@ function AllocRow({ tx, onDone }: { tx: any; onDone: () => void }) {
         {q.length >= 2 && found && !foundOrders.length && <div style={{ fontSize: 11, color: "#6B6355", padding: "8px 0" }}>Такого заказа нет</div>}
       </div>
 
-      <button type="button" onClick={() => setMore(v => !v)} aria-expanded={more}
+      <button type="button" onClick={() => { setMore(v => !v); setPayeeSeen(true); }} aria-expanded={more}
         style={{ background: "none", border: "none", padding: 0, marginBottom: 12, cursor: "pointer", fontFamily: "inherit", fontSize: 13, color: "#1A1A1A", textDecoration: "underline" }}>
         {more ? "Свернуть" : "Подробнее: получатель и название расхода"}
       </button>
@@ -768,7 +771,6 @@ export default function ExpensesInbox() {
   const active = items.filter((t: any) => !t.dismissed_reason);
   const hinted = degraded ? [] : active.filter((t: any) => t.last_time);
   const chosen = hinted.filter((t: any) => picked.has(t.id));
-  const ready = fitting(chosen.length ? chosen : hinted);
 
   const onDone = () => {
     setOpenId(null);
@@ -844,6 +846,11 @@ export default function ExpensesInbox() {
   const oldRows = grouped ? items.filter((t: any) => (t.date || "") < border) : [];
   const freshRows = grouped ? items.filter((t: any) => (t.date || "") >= border) : items;
   const pager = usePager(freshRows.length, "inbox_page_size");
+  // Одним нажатием — только то, что человек видит: строки этой страницы либо отмеченные им.
+  // Свёрнутые старые и соседние страницы сами собой не разносятся.
+  const onPage = degraded ? [] : pager.slice(freshRows).filter((t: any) => !t.dismissed_reason && t.last_time);
+  const bulk = chosen.length ? chosen : onPage;
+  const ready = fitting(bulk);
   const COLS = "20px 64px minmax(0, 1.3fr) minmax(0, 1.1fr) 120px 104px";
   const IN_COLS = "80px minmax(0, 1fr) 130px";
   const renderRow = (t: any) => {
@@ -934,7 +941,7 @@ export default function ExpensesInbox() {
 
       <div style={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
       {source === "bank" && !isLoading && active.length > 0 && (
-        <InboxTop rows={active} hinted={ready} rest={(chosen.length || hinted.length) - ready.length} picked={chosen.length ? ready.length : 0} partial={truncated || !!full?.truncated}
+        <InboxTop rows={active} hinted={ready} rest={bulk.length - ready.length} picked={chosen.length ? ready.length : 0} partial={truncated || !!full?.truncated}
           queue={full && !full.degraded ? full.items : null} month={hasFilters ? null : data?.month ?? null} busy={busy} disabled={degraded}
           onBulk={() => spread(ready)}
           onShowOld={() => { clearFilters(); setShowDismissed(false); setOldOpen(true); setTimeout(() => oldRef.current?.scrollIntoView({ block: "start", behavior: "smooth" }), 50); }} />
@@ -982,8 +989,8 @@ export default function ExpensesInbox() {
 
       {/* Заголовки = фильтры (единый формат таблиц: название столбца открывает фильтр) */}
       <div style={isMobile ? M.filterRow : { display: "grid", gridTemplateColumns: isIncoming ? IN_COLS : COLS, gap: 12, padding: "8px 28px", borderBottom: "1px solid #F7F5F1" }}>
-        {!isIncoming && !isMobile && <input type="checkbox" aria-label="Отметить все с подсказкой" title="Отметить все с подсказкой" disabled={!hinted.length} style={{ margin: 0, width: 13, height: 13, alignSelf: "center", accentColor: "#1A1A1A" }}
-          checked={hinted.length > 0 && chosen.length === hinted.length} onChange={e => setPicked(new Set(e.target.checked ? hinted.map((t: any) => t.id) : []))} />}
+        {!isIncoming && !isMobile && <input type="checkbox" aria-label="Отметить все с подсказкой" title="Отметить все с подсказкой" disabled={!onPage.length} style={{ margin: 0, width: 13, height: 13, alignSelf: "center", accentColor: "#1A1A1A" }}
+          checked={onPage.length > 0 && onPage.every((t: any) => picked.has(t.id))} onChange={e => setPicked(new Set(e.target.checked ? onPage.map((t: any) => t.id) : []))} />}
         <div><PeriodFilter label="ДАТА" from={from} to={to} onChange={(f, t) => { setFrom(f); setTo(t); }} /></div>
         <div><ColumnFilter label="КОМУ И ЗА ЧТО" options={uniqueCps} value={cpFilter} onChange={setCpFilter} /></div>
         {!isIncoming && !isMobile && <div style={{ fontSize: 11, color: "#A89070", letterSpacing: "0.06em" }}>КУДА</div>}

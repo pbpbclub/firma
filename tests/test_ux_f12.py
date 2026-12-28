@@ -101,7 +101,7 @@ class TestКакВПрошлыйРаз:
 
     def test_берётся_последний_платёж_а_не_последний_удобный(self, env):
         self.allocate(env, "8717")
-        _tx(8720, "2026-10-29", 500, "ООО Стекло Люкс")          # регистр другой — получатель тот же
+        _tx(8720, "2026-10-28", 500, "ООО Стекло Люкс")          # регистр другой — получатель тот же
         self.allocate(env, "8720", order="o-2", eid="e-3")
         assert self.hint()["order_id"] == "o-2"
 
@@ -148,6 +148,23 @@ class TestКакВПрошлыйРаз:
         env.execute("INSERT INTO expenses (id, order_id, title, amount, category, master_id, settled_by) VALUES ('e-n','o-1','Остаток',500,'work','m-9','none')")
         env.commit()
         assert self.hint() is None
+
+
+    def test_более_поздний_платёж_старому_не_подсказка(self, env):
+        _tx(8720, "2026-11-20", 500, "ООО Стекло Люкс")
+        self.allocate(env, "8720")
+        assert self.hint() is None
+
+    def test_внесённое_руками_на_ту_же_сумму_не_подсказка(self, env):
+        """«Записать оплату» в «Мы должны», потом то же списание приходит из выписки."""
+        self.allocate(env, "8717")
+        assert self.hint()
+        env.execute("INSERT INTO expenses (id, order_id, title, amount, category, expense_date, source, settled_by)"
+                    " VALUES ('e-h','o-1','Оплата',16636,'work','2026-10-25','manual','cash')")
+        env.commit()
+        assert self.hint() is None
+        env.execute("UPDATE expenses SET expense_date='2026-08-01' WHERE id='e-h'"); env.commit()
+        assert self.hint()
 
 
 class TestОплатаПринятойРаботы:

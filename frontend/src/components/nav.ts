@@ -17,7 +17,7 @@ export const NAV: NavItem[] = [
   { to: "/region/ge", icon: Globe, label: "Грузия", ownerOnly: true },
   { to: "/expenses", icon: Receipt, label: "Разноска" },
   { to: "/general-expenses", icon: Stack, label: "Запас" },
-  { to: "/debtors", icon: CurrencyDollar, label: "Обязательства" },
+  { to: "/debtors?view=ledger", icon: CurrencyDollar, label: "Обязательства" },
   { to: "/closing-docs", icon: Files, label: "УПД и акты" },
   { to: "/wiki", icon: BookOpen, label: "Вики" },
   { to: "/catalog", icon: Package, label: "Каталог" },

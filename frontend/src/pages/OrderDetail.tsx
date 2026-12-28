@@ -729,6 +729,9 @@ export default function OrderDetail() {
                 <Button variant="primary" disabled={setStatusMutation.isPending} onClick={() => setStatusMutation.mutate("in_production")}>В производство</Button>);
               if (activeDraft && !(paidTotal > 0)) return main("Согласовать смету", fmtMoney(order.plan_fact.revenue), "Цена для клиента по черновику. После согласования появятся строки для закупок и работ.",
                 <Button variant="primary" disabled={approveSet.isPending} onClick={() => approveSet.mutate(activeDraft.id)}>{approveSet.isPending ? "Согласуем..." : "Согласовать"}</Button>);
+              // Долг отложен заглушкой (счёта ещё нет): просить деньги рано, в «Нам должны» его тоже нет.
+              if (debt > 0 && !order.settled_at && order.debt_hold) return main("Долг отложен", fmtMoney(debt),
+                <>{order.debt_hold.until ? `до ${fmtDate(order.debt_hold.until)}` : "без срока"}{order.debt_hold.reason && `. ${order.debt_hold.reason}`}</>);
               if (debt > 0 && !order.settled_at) return main("Получить с клиента", fmtMoney(debt), last ? `Последний платёж был ${fmtDate(last.paid_at, false)}` : "Платежей ещё не было",
                 <Button variant="primary" onClick={() => setPayModal(true)}>Записать платёж</Button>);
               if (order.done_hint) return main("Оплачено целиком", words("Похоже, заказ завершён"),

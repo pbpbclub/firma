@@ -153,7 +153,8 @@ def _dismissed_out_map(source: str) -> dict:
 def _last_time_hints(items: list) -> dict:
     """«Как в прошлый раз»: куда разнесли предыдущий платёж этому же получателю.
 
-    Только подсказка, ничего не пишет. Берётся последний разнесённый платёж р/с, и
+    Только подсказка, ничего не пишет. Берётся последний разнесённый платёж р/с не позже
+    самой операции (мартовский платёж не едет в декабрьский заказ), и
     лишь когда он целиком ушёл в один заказ, который ещё в производстве: заказ
     закрыт или платёж делили — подсказки нет, пусть решает человек. Строка сметы
     предлагается, если она та же, открыта и вмещает весь платёж.
@@ -162,8 +163,9 @@ def _last_time_hints(items: list) -> dict:
     лицевой счёт не видит, и долг остался бы висеть. Подсказки нет, когда разнести
     одним нажатием значило бы ошибиться: прошлый платёж был по допработе или закрыт
     не деньгами; правило и прошлый платёж указывают на разных людей; мастер лишь угадан
-    по похожести; у мастера в заказе уже лежит расход «ещё должны» — второй расход
-    задвоил бы себестоимость (28.12.2026)."""
+    по похожести; в заказе уже есть расход, который может быть этой же оплатой — «ещё
+    должны» у этого мастера либо внесённый руками без операции на ту же сумму в те же
+    две недели: второй расход задвоил бы себестоимость (28.12.2026)."""
     names = {(t["counterparty"] or "").strip().casefold() for t in items} - {""}
     if not names:
         return {}
@@ -185,11 +187,15 @@ def _last_time_hints(items: list) -> dict:
             if name in names:
                 parts.setdefault(name, {}).setdefault(str(e["tx"]), []).append(dict(e))
         last = {}
-        for name, txs in parts.items():
-            rows = txs[max(txs, key=lambda i: (who[i][1], i))]
+        for t in items:
+            txs = {i: rows for i, rows in parts.get((t["counterparty"] or "").strip().casefold(), {}).items()
+                   if who[i][1][:10] <= (t["date"] or "")[:10]}
+            if not txs:
+                continue
+            rows = txs[max(txs, key=lambda i: (who[i][1], int(i) if i.isdigit() else 0))]
             if (len(rows) == 1 and rows[0]["order_id"] and rows[0]["status"] == "in_production" and not rows[0]["archived"]
                     and not rows[0]["extra_id"] and (rows[0]["settled_by"] or "cash") == "cash"):
-                last[name] = rows[0]
+                last[t["id"]] = rows[0]
         if not last:
             return {}
         from obligations import coverage, effective_debt
@@ -197,16 +203,26 @@ def _last_time_hints(items: list) -> dict:
         cov = coverage(conn, orders)
         owed = {(r["order_id"], r["master_id"]) for r in conn.execute(
             f"SELECT order_id, master_id FROM expenses WHERE settled_by = 'none' AND order_id IN ({','.join('?' * len(orders))})", orders)}
+        by_hand = [dict(r) for r in conn.execute(
+            f"""SELECT order_id, amount, substr(COALESCE(expense_date, created_at), 1, 10) AS day FROM expenses
+                 WHERE finance_tx_id IS NULL AND zenmoney_tx_id IS NULL AND payment_source IS NULL
+                   AND order_id IN ({','.join('?' * len(orders))})""", orders)]
+
+        def same_payment(oid, t) -> bool:
+            day = date.fromisoformat(t["date"][:10])
+            return any(e["order_id"] == oid and abs((e["amount"] or 0) - t["amount"]) <= 1 and e["day"]
+                       and abs((date.fromisoformat(e["day"]) - day).days) <= 14 for e in by_hand)
+
         names = {r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM masters")}
         out = {}
         for t in items:
-            e = last.get((t["counterparty"] or "").strip().casefold())
+            e = last.get(t["id"])
             if not e:
                 continue
             rule, was = t.get("master_id"), e["master_id"]
             master = rule or was
             if (rule and was and rule != was) or (not master and t.get("master_suggested")) \
-                    or (master and (e["order_id"], master) in owed):
+                    or (master and (e["order_id"], master) in owed) or same_payment(e["order_id"], t):
                 continue
             c = conn.execute("SELECT * FROM creditors WHERE id = ? AND status IN ('open','partial')",
                              (e["creditor_id"],)).fetchone() if e["creditor_id"] else None
