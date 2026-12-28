@@ -41,7 +41,7 @@ export function InboxTop({ rows, hinted, rest, picked, queue, partial, month, bu
   rest: number;                // с подсказкой, но вместе не помещаются в строку сметы
   queue: any[] | null;         // вся очередь банка без отборов
   partial: boolean;            // показаны не все платежи
-  month: { month: string; total: number; done: number } | null;
+  month: { month: string; total: number; done: number; hidden?: number } | null;
   busy: string; disabled: boolean;
   onBulk: () => void; onShowOld: () => void;
 }) {
@@ -66,6 +66,7 @@ export function InboxTop({ rows, hinted, rest, picked, queue, partial, month, bu
           <div style={{ marginTop: 16, maxWidth: 360 }}>
             <div style={{ fontSize: 13, marginBottom: 6 }}>{FULL[+month!.month.slice(5) - 1]} разнесён на <b style={{ fontFamily: MONO }}>{share} %</b></div>
             <SegBar height={6} total={month!.total} segments={[{ value: month!.done, color: "#6B6355" }]} />
+            {(month!.hidden ?? 0) > 0 && <div style={{ fontSize: 11, color: "#6B6355", marginTop: 5 }}>скрыто из очереди, в доле не участвует: {fmtMoney(month!.hidden!)}</div>}
           </div>
         )}
       </div>

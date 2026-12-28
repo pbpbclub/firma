@@ -25,7 +25,7 @@ import { TransitPanel } from "../components/order/TransitPanel";
 import { OrderStages } from "../components/order/OrderStages";
 import { PriceBreakdown } from "../components/order/PriceBreakdown";
 import { ActiveEstimate } from "../components/order/ActiveEstimate";
-import { LinkExpenseModal } from "../components/order/LinkExpenseModal";
+import { LinkExpenseModal, fitsLine } from "../components/order/LinkExpenseModal";
 import { DraftModal } from "../components/closing/DraftModal";
 import { OrderParams, OrderMeta } from "../components/order/OrderParams";
 import type { OrderFormState } from "../components/order/OrderParams";
@@ -519,8 +519,9 @@ export default function OrderDetail() {
   // Расход без строки сметы: привязать можно, пока у действующей сметы есть открытые строки.
   const [linkExpense, setLinkExpense] = useState<any>(null);
   const activeSetId = obligationsData?.active_set?.id;
-  const openLines = (obligationsData?.items ?? []).filter((o: any) => o.rest > 0 && (o.set_id === activeSetId || !o.set_id));
-  const linkable = openLines.length ? (expensesData?.items ?? []).filter((e: any) => !e.creditor_id && !e.extra_id && e.settled_by !== "none") : [];
+  const openLines = (obligationsData?.items ?? []).filter((o: any) => ["open", "partial"].includes(o.status) && (o.set_id === activeSetId || !o.set_id));
+  // Дело — только то, что можно закрыть: расход, который ни в одну строку не помещается, сюда не идёт.
+  const linkable = (expensesData?.items ?? []).filter((e: any) => !e.creditor_id && !e.extra_id && e.settled_by !== "none" && openLines.some((l: any) => fitsLine(l, e)));
   const { data: coverage } = useQuery({ queryKey: ["closing-coverage", order?.id], queryFn: () => closingDocsApi.coverage({ order: order!.id }), enabled: !!order?.id });
   const cover = coverage?.items?.[0];
   // Документы просим, когда деньги клиента уже есть, а бумаг на них нет.

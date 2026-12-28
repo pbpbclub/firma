@@ -136,7 +136,8 @@ function AllocRow({ tx, onDone }: { tx: any; onDone: () => void }) {
   // «Готовности» в заказах (24.08.2026).
   const [rowMode, setRowMode] = useState<"none" | "hide" | "personal" | "accountable">("none");
   // Каждая строка — свой заказ, сумма, категория, подрядчик и (опц.) обязательство.
-  // Заказ «как в прошлый раз» уже подставлен: остаётся проверить и нажать.
+  // Заказ «как в прошлый раз» уже подставлен: остаётся проверить и нажать. Мастера в
+  // подсказке уже выбрал сервер: правило получателя, иначе прошлый платёж.
   const [allocs, setAllocs] = useState<Alloc[]>(() => tx.last_time ? [{
     order_id: tx.last_time.order_id, amount: String(tx.amount), category: tx.last_time.category,
     master_id: tx.last_time.master_id || "", creditor_id: tx.last_time.creditor_id ?? null }] : []);

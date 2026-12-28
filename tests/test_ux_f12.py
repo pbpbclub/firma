@@ -106,13 +106,131 @@ class TestКакВПрошлыйРаз:
         assert self.hint()["order_id"] == "o-2"
 
 
+    def rule(self, c, master="m-9", name="ооо стекло люкс"):
+        c.executemany("INSERT INTO masters (id, name, role) VALUES (?,?,'Подрядчик')", [("m-9", "Андрей Тестов"), ("m-8", "Пётр Образцов")])
+        c.execute("INSERT INTO payee_rules (pattern, match_type, entity_type, entity_id, display_name) VALUES (?,'exact','master',?,'Мастер')", (name, master))
+        c.commit()
+
+    def test_мастер_из_правила_если_прошлый_платёж_без_мастера(self, env):
+        self.allocate(env, "8717"); self.rule(env)
+        h = self.hint()
+        assert (h["master_id"], h["supplier"]) == ("m-9", "Андрей Тестов")
+
+    def test_разнесённое_по_подсказке_видит_лицевой_счёт(self, env):
+        from routers.expenses import Allocation, FromTxIn, create_from_tx
+        from routers.ledger import balances
+        self.allocate(env, "8717"); self.rule(env)
+        env.execute("INSERT INTO master_ledger (id, master_id, kind, amount, happened_at) VALUES ('ml-1','m-9','accrual',20000,'2026-10-01')")
+        env.commit()
+        h = self.hint()
+        create_from_tx(FromTxIn(source="bank", tx_id="8718", title="Оплата", allocations=[Allocation(
+            order_id=h["order_id"], amount=16_636, category=h["category"], master_id=h["master_id"], supplier=h["supplier"])]))
+        assert next(r for r in balances()["items"] if r["master_id"] == "m-9")["balance"] == 3_364
+
+    def test_правило_и_прошлый_платёж_о_разных_людях(self, env):
+        self.allocate(env, "8717"); self.rule(env)
+        env.execute("UPDATE expenses SET master_id='m-8' WHERE id='e-old'"); env.commit()
+        assert self.hint() is None
+        env.execute("UPDATE expenses SET master_id='m-9' WHERE id='e-old'"); env.commit()
+        assert self.hint()["master_id"] == "m-9"
+
+    @pytest.mark.parametrize("sql", ["UPDATE expenses SET extra_id='x-1' WHERE id='e-old'",
+                                     "UPDATE expenses SET settled_by='offset' WHERE id='e-old'"])
+    def test_допработа_и_зачёт_не_подсказка(self, env, sql):
+        env.execute("INSERT INTO order_extras (id, order_id, title) VALUES ('x-1','o-1','Допработа')")
+        self.allocate(env, "8717")
+        assert self.hint()
+        env.execute(sql); env.commit()
+        assert self.hint() is None
+
+    def test_принятая_неоплаченная_работа_не_подсказка(self, env):
+        self.allocate(env, "8717"); self.rule(env)
+        env.execute("INSERT INTO expenses (id, order_id, title, amount, category, master_id, settled_by) VALUES ('e-n','o-1','Остаток',500,'work','m-9','none')")
+        env.commit()
+        assert self.hint() is None
+
+
+class TestОплатаПринятойРаботы:
+    """«Записать оплату» по остатку «ещё должны»: сальдо падает, себестоимость стоит."""
+
+    @pytest.fixture
+    def work(self, env):
+        from routers.ledger import RecognizeWorkIn, recognize_work
+        env.execute("INSERT INTO masters (id, name, role) VALUES ('m-9','Андрей Тестов','Мастер')")
+        env.execute("INSERT INTO expenses (id, order_id, title, amount, category, expense_date, source, master_id, settled_by)"
+                    " VALUES ('e-p','o-2','Сборка',25000,'work','2026-11-01','manual','m-9','cash')")
+        env.commit()
+        recognize_work(RecognizeWorkIn(order_id="o-2", master_id="m-9", total=40_000, paid_expense_ids=["e-p"], title="Сборка"))
+        return env
+
+    def state(self, c):
+        from routers.ledger import balances
+        from routers.orders import _plan_fact
+        row = next((r for r in balances()["items"] if r["master_id"] == "m-9"), None)
+        return (row["balance"] if row else 0, _plan_fact(c, "o-2", 0, 0)["cost_fact"], row and row["open_accruals"][0]["unpaid"])
+
+    def pay(self, row, amount):
+        """Те же запросы, что шлёт PayAcceptedModal."""
+        from routers.orders import ExpenseIn, SplitIn, SplitPart, split_expense, update_expense
+        left = row["amount"] - amount
+        if left:
+            split_expense("o-2", row["expense_id"], SplitIn(parts=[SplitPart(amount=a, category="work") for a in (amount, left)]))
+        update_expense("o-2", row["expense_id"], ExpenseIn(title=row["title"], amount=amount, category="work", settled_by="cash",
+                                                           expense_date="2026-12-01", payment_source=None))
+
+    def test_целиком(self, work):
+        balance, cost, unpaid = self.state(work)
+        assert (balance, cost, [u["amount"] for u in unpaid]) == (15_000, 40_000, [15_000])
+        self.pay(unpaid[0], 15_000)
+        assert self.state(work)[:2] == (0, 40_000)
+
+    def test_частями(self, work):
+        self.pay(self.state(work)[2][0], 6_000)
+        balance, cost, unpaid = self.state(work)
+        assert (balance, cost, [u["amount"] for u in unpaid]) == (9_000, 40_000, [9_000])
+        self.pay(unpaid[0], 9_000)
+        assert self.state(work)[:2] == (0, 40_000)
+
+    def test_карточка_заказа_отличает_принятое_от_оплаченного(self, work):
+        from routers.orders import list_obligations
+        o = list_obligations("o-2")["items"][0]
+        assert (o["paid"], o["settled"]["none"]) == (40_000, 15_000)
+
+
+def test_скрытое_не_считается_разнесённым(env):
+    today = date.today().isoformat()
+    for i, a in ((9001, 3_000), (9002, 1_000), (9003, 6_000)):
+        _tx(i, today, a, f"ООО {i}")
+    env.execute("INSERT INTO expenses (id, order_id, title, amount, category, expense_date, source, finance_tx_id)"
+                " VALUES ('e-m','o-1','А',3000,'material',?,'bank','9001')", (today,))
+    env.execute("INSERT INTO inbox_dismissed (source, tx_id, reason) VALUES ('bank-out','9003','Не разобрать')")
+    env.commit()
+    assert _inbox()["month"] == {"month": today[:7], "total": 4_000, "left": 1_000, "done": 3_000, "hidden": 6_000}
+
+
+def test_привязка_сверяется_с_планом_а_не_с_остатком(env):
+    """Расход уже учтён по имени и съел остаток строки; привязать его всё равно можно."""
+    from routers.expenses import router  # noqa: F401
+    from routers.obligation_links import LinkObligationsIn, link_obligations
+    from routers.orders import list_obligations
+    env.execute("INSERT INTO masters (id, name, role) VALUES ('m-9','Андрей Тестов','Мастер')")
+    env.execute("INSERT INTO creditors (id, name, total, paid, status, order_id) VALUES ('c-9','Андрей Тестов',82000,0,'open','o-2')")
+    env.execute("INSERT INTO expenses (id, order_id, title, amount, category, expense_date, source, master_id, supplier)"
+                " VALUES ('e-9','o-2','Сборка',60000,'work','2026-11-01','manual','m-9','Андрей Тестов')")
+    env.commit()
+    o = list_obligations("o-2")["items"][0]
+    assert (o["rest"], o["planned_amount"] - o["paid"]) == (22_000, 82_000)
+    r = link_obligations(LinkObligationsIn(order_id="o-2", links=[{"creditor_id": "c-9", "expense_ids": ["e-9"]}], dry_run=True), U)
+    assert r["obligations"][0]["rest_after"] == 22_000
+
+
 def test_доля_месяца_сходится_с_очередью(env):
     today = date.today().isoformat()
     _tx(9001, today, 3_000, "ООО А"); _tx(9002, today, 1_000, "ООО Б")
     env.execute("INSERT INTO expenses (id, order_id, title, amount, category, expense_date, source, finance_tx_id)"
                 " VALUES ('e-m','o-1','А',3000,'material',?,'bank','9001')", (today,))
     env.commit()
-    assert _inbox()["month"] == {"month": today[:7], "total": 4_000, "left": 1_000, "done": 3_000}
+    assert _inbox()["month"] == {"month": today[:7], "total": 4_000, "left": 1_000, "done": 3_000, "hidden": 0}
     # Отбор или неполная очередь — доли нет: считать её не из чего
     assert _inbox(search="ООО")["month"] is None
     assert _inbox(limit=1)["month"] is None

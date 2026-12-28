@@ -156,7 +156,14 @@ def _last_time_hints(items: list) -> dict:
     Только подсказка, ничего не пишет. Берётся последний разнесённый платёж р/с, и
     лишь когда он целиком ушёл в один заказ, который ещё в производстве: заказ
     закрыт или платёж делили — подсказки нет, пусть решает человек. Строка сметы
-    предлагается, если она та же, открыта и вмещает весь платёж."""
+    предлагается, если она та же, открыта и вмещает весь платёж.
+
+    Мастер — из правила получателя, иначе из прошлого платежа: расход без master_id
+    лицевой счёт не видит, и долг остался бы висеть. Подсказки нет, когда разнести
+    одним нажатием значило бы ошибиться: прошлый платёж был по допработе или закрыт
+    не деньгами; правило и прошлый платёж указывают на разных людей; мастер лишь угадан
+    по похожести; у мастера в заказе уже лежит расход «ещё должны» — второй расход
+    задвоил бы себестоимость (28.12.2026)."""
     names = {(t["counterparty"] or "").strip().casefold() for t in items} - {""}
     if not names:
         return {}
@@ -171,7 +178,7 @@ def _last_time_hints(items: list) -> dict:
         parts: dict = {}
         for e in conn.execute(
                 """SELECT e.finance_tx_id AS tx, e.order_id, e.category, e.master_id, e.supplier, e.creditor_id,
-                          o.title, o.status, COALESCE(o.archived, 0) AS archived
+                          e.extra_id, e.settled_by, o.title, o.status, COALESCE(o.archived, 0) AS archived
                      FROM expenses e LEFT JOIN orders o ON o.id = e.order_id
                     WHERE e.finance_tx_id IS NOT NULL"""):
             name = who.get(str(e["tx"]), ("", ""))[0]
@@ -180,16 +187,26 @@ def _last_time_hints(items: list) -> dict:
         last = {}
         for name, txs in parts.items():
             rows = txs[max(txs, key=lambda i: (who[i][1], i))]
-            if len(rows) == 1 and rows[0]["order_id"] and rows[0]["status"] == "in_production" and not rows[0]["archived"]:
+            if (len(rows) == 1 and rows[0]["order_id"] and rows[0]["status"] == "in_production" and not rows[0]["archived"]
+                    and not rows[0]["extra_id"] and (rows[0]["settled_by"] or "cash") == "cash"):
                 last[name] = rows[0]
         if not last:
             return {}
         from obligations import coverage, effective_debt
-        cov = coverage(conn, list({e["order_id"] for e in last.values()}))
+        orders = list({e["order_id"] for e in last.values()})
+        cov = coverage(conn, orders)
+        owed = {(r["order_id"], r["master_id"]) for r in conn.execute(
+            f"SELECT order_id, master_id FROM expenses WHERE settled_by = 'none' AND order_id IN ({','.join('?' * len(orders))})", orders)}
+        names = {r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM masters")}
         out = {}
         for t in items:
             e = last.get((t["counterparty"] or "").strip().casefold())
             if not e:
+                continue
+            rule, was = t.get("master_id"), e["master_id"]
+            master = rule or was
+            if (rule and was and rule != was) or (not master and t.get("master_suggested")) \
+                    or (master and (e["order_id"], master) in owed):
                 continue
             c = conn.execute("SELECT * FROM creditors WHERE id = ? AND status IN ('open','partial')",
                              (e["creditor_id"],)).fetchone() if e["creditor_id"] else None
@@ -198,7 +215,7 @@ def _last_time_hints(items: list) -> dict:
             title = conn.execute("SELECT title FROM estimate_lines WHERE id = ?",
                                  (line["estimate_line_id"],)).fetchone() if line and line["estimate_line_id"] else None
             out[t["id"]] = {"order_id": e["order_id"], "order_title": e["title"], "category": e["category"],
-                            "master_id": e["master_id"], "supplier": e["supplier"],
+                            "master_id": master, "supplier": e["supplier"] if was or not rule else names.get(rule),
                             "creditor_id": line["id"] if line else None,
                             "line_rest": round(rest, 2) if line else None,
                             "line_title": (title["title"] if title else line["name"]) if line else None}
@@ -394,18 +411,21 @@ def inbox(
             t["last_time"] = hints.get(t["id"])
         # «Месяц разнесён на N %» — по тому же набору списаний, что и очередь (без
         # налогов, своих переводов и комиссий). Только когда видна вся очередь.
+        # Скрытое и личное — не разнесено: в доле не участвует, отдаётся отдельно.
         if not (degraded or truncated or show_dismissed or search or date_from or date_to
                 or amount_min is not None or amount_max is not None):
             ym = date.today().strftime("%Y-%m")
             conn = get_finance()
             try:
-                total = conn.execute(
-                    "SELECT COALESCE(SUM(amount), 0) FROM transactions WHERE direction = 'out' AND substr(date, 1, 7) = ?"
-                    f" AND NOT {TAX_TX_SQL} AND NOT {OWN_TRANSFER_SQL} AND NOT {BANK_FEE_SQL}", (ym,)).fetchone()[0]
+                txs = conn.execute(
+                    "SELECT id, amount FROM transactions WHERE direction = 'out' AND substr(date, 1, 7) = ?"
+                    f" AND NOT {TAX_TX_SQL} AND NOT {OWN_TRANSFER_SQL} AND NOT {BANK_FEE_SQL}", (ym,)).fetchall()
             finally:
                 conn.close()
             left = sum(t["amount"] for t in out if (t["date"] or "")[:7] == ym)
-            month = {"month": ym, "total": round(total, 2), "left": round(left, 2), "done": round(total - left, 2)}
+            done_sum = sum(r["amount"] or 0 for r in txs if str(r["id"]) in bank_done)
+            month = {"month": ym, "total": round(done_sum + left, 2), "left": round(left, 2), "done": round(done_sum, 2),
+                     "hidden": round(sum(r["amount"] or 0 for r in txs) - done_sum - left, 2)}
 
     # degraded: набор «уже разнесённых» неполный — часть строк может быть
     # ложно-свежей. UI обязан показать предупреждение вместо тихого списка.

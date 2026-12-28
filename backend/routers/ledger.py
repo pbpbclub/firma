@@ -306,7 +306,15 @@ def _open_accruals(entries: list[dict]) -> list[dict]:
     Сальдо НЕ пересчитывает, только раскладывает: сумма `rest` равна положительному
     сальдо той же ленты. Выплата гасит сначала начисления своего заказа, остаток —
     самые старые. «Ждёт с» — дата первого непокрытого: срок оплаты обязательства, а
-    без срока — день, когда строка появилась (28.12.2026, экран «Мы должны»)."""
+    без срока — день, когда строка появилась (28.12.2026, экран «Мы должны»).
+
+    `unpaid` — расходы заказа «ещё должны» (settled_by='none'): работа уже стоит в
+    себестоимости, поэтому оплата меняет эту строку (none → cash), а не заводит вторую."""
+    unpaid: dict = {}
+    for e in sorted(entries, key=lambda e: e["date"] or ""):
+        if e.get("source") == "expense" and e.get("settled_by") == "none" and e.get("order_id"):
+            unpaid.setdefault(e["order_id"], []).append(
+                {"expense_id": e["ref_id"], "title": e["title"], "amount": e["amount"]})
     due = sorted((dict(e, rest=e["effect"]) for e in entries if e["effect"] > 0),
                  key=lambda e: e["date"] or "")
     left: dict = {}
@@ -330,7 +338,8 @@ def _open_accruals(entries: list[dict]) -> list[dict]:
             continue
         o = out.setdefault(r.get("order_id") or f"_{r['ref_id']}", {
             "order_id": r.get("order_id"), "order_number": r.get("order_number"),
-            "title": r.get("order_title") or r["title"], "date": r["date"], "rest": 0, "plan": 0})
+            "title": r.get("order_title") or r["title"], "date": r["date"], "rest": 0, "plan": 0,
+            "unpaid": unpaid.get(r.get("order_id"), [])})
         o["rest"] = round(o["rest"] + r["rest"], 2)
         if r.get("plan"):       # план открытой строки сметы, с мастером не сверен
             o["plan"] = round(o["plan"] + r["rest"], 2)

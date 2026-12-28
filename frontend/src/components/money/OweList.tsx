@@ -11,6 +11,7 @@ import { useNavigate } from "react-router-dom";
 import { CaretDown } from "@phosphor-icons/react";
 import { ledgerApi, expensesApi } from "../../api";
 import { ExpenseModal } from "../ExpenseModal";
+import { PayAcceptedModal } from "./PayAcceptedModal";
 import { errText } from "../closing/shared";
 import { useIsMobile } from "../ui/responsive";
 import { Loading } from "../ui/Loading";
@@ -37,7 +38,7 @@ const waited = (day: string) => Math.max(0, Math.floor((Date.now() - new Date(da
 const planned = (m: any) => (m.open_accruals ?? []).reduce((a: number, o: any) => a + (o.plan || 0), 0);
 
 /** Куда записать оплату: самое старое непокрытое начисление, у которого есть заказ. */
-type Pay = { master: any; orderId: string; amount: number; title: string };
+type Pay = { master: any; orderId: string; amount: number; title: string; unpaid: any[] };
 
 export function OweList() {
   const isMobile = useIsMobile();
@@ -46,13 +47,13 @@ export function OweList() {
   const { data, isLoading, isError, error } = useQuery({ queryKey: ["ledger-balances"], queryFn: () => ledgerApi.balances() });
   const [openId, setOpenId] = useState<string | null>(null);
   const [pay, setPay] = useState<Pay | null>(null);
-  const save = useMutation({
-    mutationFn: (d: any) => expensesApi.create(pay!.orderId, d),
-    onSuccess: () => {
-      setPay(null);
-      for (const k of ["ledger-balances", "ledger", "creditors", "order-expenses", "order-obligations", "order-detail", "orders-v2", "orders-plan-fact-summary"]) qc.invalidateQueries({ queryKey: [k] });
-    },
-  });
+  const paid = () => {
+    setPay(null);
+    for (const k of ["ledger-balances", "ledger", "creditors", "order-expenses", "order-obligations", "order-detail", "orders-v2", "orders-plan-fact-summary"]) qc.invalidateQueries({ queryKey: [k] });
+  };
+  const save = useMutation({ mutationFn: (d: any) => expensesApi.create(pay!.orderId, d), onSuccess: paid });
+  // Расходы заказа — чтобы форма предупредила о дубле.
+  const { data: spent } = useQuery({ queryKey: ["order-expenses", pay?.orderId], queryFn: () => expensesApi.list(pay!.orderId), enabled: !!pay && !pay.unpaid.length });
   if (isError) return <QueryError error={error} what="сальдо подрядчиков" />;
   if (isLoading) return <Loading />;
 
@@ -66,7 +67,7 @@ export function OweList() {
     // Долг вне заказов записывается в карточке подрядчика: там аванс, зачёт и оплата за него.
     if (!target?.order_id) return navigate(`/wiki/contractors/${m.master_id}`);
     save.reset();
-    setPay({ master: m, orderId: target.order_id, amount: target.rest, title: target.title });
+    setPay({ master: m, orderId: target.order_id, amount: target.rest, title: target.title, unpaid: target.unpaid ?? [] });
   };
 
   const detail = (m: any) => (
@@ -165,7 +166,10 @@ export function OweList() {
         <div style={T.title}>Проверить</div>
         <div style={{ fontSize: 11, color: "#6B6355", marginTop: 3 }}>в сумму «Мы должны» не входит</div></div>}
       {checks}
-      {pay && <ExpenseModal orderId={pay.orderId} saving={save.isPending} onClose={() => setPay(null)} onSave={d => save.mutate(d)}
+      {/* Остаток уже лежит расходом «ещё должны»: оплачиваем его, второй расход задвоил бы себестоимость */}
+      {pay && pay.unpaid.length > 0 && <PayAcceptedModal orderId={pay.orderId} orderTitle={pay.title} masterName={pay.master.name}
+        unpaid={pay.unpaid} rest={pay.amount} onClose={() => setPay(null)} onDone={paid} />}
+      {pay && !pay.unpaid.length && <ExpenseModal orderId={pay.orderId} existingExpenses={spent?.items ?? []} saving={save.isPending} onClose={() => setPay(null)} onSave={d => save.mutate(d)}
         defaults={{ title: `Оплата: ${pay.master.name}`, amount: pay.amount, master_id: pay.master.master_id, category: pay.master.kind === "supplier" ? "material" : "work" }}
         note={<>Заказ «{pay.title}». {save.isError ? <b style={{ color: "#8B3A3A" }}>{errText(save.error)}</b> : "Платёж с р/с лучше разнести в «Разноске»: там он свяжется с выпиской."}</>} />}
     </div>

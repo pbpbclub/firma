@@ -91,6 +91,9 @@ function Row({ title, sub, plan, paid, rest, children, total }: {
   );
 }
 
+/** Принято, но не оплачено (settled_by='none'): в себестоимости есть, в «Оплачено» не идёт. */
+const owedOf = (o: any): number => o.settled?.none || 0;
+const Owed = ({ sum }: { sum: number }) => <span style={{ color: "#8B3A3A", whiteSpace: "nowrap" }}>не оплачено {fmtMoney(sum)}</span>;
 const DASH = <span style={{ color: "#C8C0B0" }}>—</span>;
 
 export function ActiveEstimate({ order, estimates, obligations, expenses, act, onLink, onExpense, onNewSet, creating, setActions, error }: {
@@ -112,11 +115,12 @@ export function ActiveEstimate({ order, estimates, obligations, expenses, act, o
   const known = new Set(lines.map(o => o.creditor_id));
   const pastIds = new Set(past.map(o => o.creditor_id));
   const loose = expenses.filter(e => !known.has(e.creditor_id));
-  const canLink = lines.some(o => o.rest > 0);
+  // Остаток мог обнулиться этим же расходом (сервер учёл его по имени) — строка всё равно подходит.
+  const canLink = lines.some(o => ["open", "partial"].includes(o.status));
   const approved = active?.status === "approved";
   const at = estimates.findIndex(s => s.id === activeId) + 1;
 
-  const rest = (o: any) => ["open", "partial"].includes(o.status)
+  const rest = (o: any) => owedOf(o) > 0 && !(o.rest > 0) ? <Owed sum={owedOf(o)} /> : ["open", "partial"].includes(o.status)
     ? (o.rest > 0 ? fmtMoney(o.rest) : <span style={{ color: "#4A7C59" }}>оплачено</span>)
     : o.paid > 0 && o.paid + 1 >= o.planned_amount || o.closed_reason === "paid_in_full"
       ? <span style={{ color: "#4A7C59" }}>оплачено</span>
@@ -129,8 +133,9 @@ export function ActiveEstimate({ order, estimates, obligations, expenses, act, o
     return (
       <Row key={o.creditor_id} title={o.title}
         sub={<>{o.divergence && actual ? <>по смете {o.planned_executor || "не назначен"}, делал <b style={{ fontWeight: 600, color: "#1A1A1A" }}>{actual}</b></> : o.planned_executor || actual || "исполнитель не назначен"}
-          {o.set_id ? "" : ", внесено вручную"}{extra > 1 && <>. Ещё {fmtMoney(extra)} оплачено без расхода по этой строке</>}</>}
-        plan={fmtMoney(o.planned_amount)} paid={fmtMoney(o.paid)} rest={rest(o)}>
+          {o.set_id ? "" : ", внесено вручную"}{extra > 1 && <>. Ещё {fmtMoney(extra)} оплачено без расхода по этой строке</>}
+          {owedOf(o) > 0 && o.rest > 0 && <>. Принято, <Owed sum={owedOf(o)} /></>}</>}
+        plan={fmtMoney(o.planned_amount)} paid={fmtMoney(o.paid - owedOf(o))} rest={rest(o)}>
         {mine.length ? mine.map(e => <ExpenseLine key={e.id} e={e} act={act} />)
           : <div style={{ fontSize: 11, color: "#6B6355", padding: "4px 0" }}>Расходов по этой строке нет.</div>}
       </Row>
@@ -140,7 +145,9 @@ export function ActiveEstimate({ order, estimates, obligations, expenses, act, o
   // Строки без получателя (внутренние работы) обязательств не рождают — без этой строки
   // итог не сошёлся бы с себестоимостью сметы.
   const inside = approved && lines.length ? Math.round(((order.plan_fact?.cost_plan_estimate ?? 0) - lines.filter(o => o.set_id).reduce((a, o) => a + o.planned_amount, 0)) * 100) / 100 : 0;
-  const looseSum = loose.reduce((a, e) => a + e.amount, 0);
+  const owed = lines.reduce((a, o) => a + owedOf(o), 0);
+  const looseOwed = loose.reduce((a, e) => a + (e.settled_by === "none" ? e.amount : 0), 0);
+  const looseSum = loose.reduce((a, e) => a + e.amount, 0) - looseOwed;
 
   const setRow = (s: any) => {
     const bank = s.payment_type === "bank";
@@ -190,9 +197,9 @@ export function ActiveEstimate({ order, estimates, obligations, expenses, act, o
         <Row key={it.id} title={it.title} sub={it.quantity > 1 ? `${it.quantity} шт.` : undefined} plan={fmtMoney(it.cost_total)} paid={DASH} rest={DASH} />
       ))}
       {inside > 1 && <Row title="Без получателя" sub="внутренние работы и позиции одной суммой" plan={fmtMoney(inside)} paid={DASH} rest={DASH} />}
-      {lines.length > 0 && <Row total title="Итого по смете" plan={fmtMoney(sum("planned_amount") + Math.max(0, inside))} paid={fmtMoney(sum("paid"))} rest={fmtMoney(sum("rest"))} />}
+      {lines.length > 0 && <Row total title="Итого по смете" sub={owed > 0 ? <>принято, <Owed sum={owed} /></> : undefined} plan={fmtMoney(sum("planned_amount") + Math.max(0, inside))} paid={fmtMoney(sum("paid") - owed)} rest={fmtMoney(sum("rest"))} />}
       {loose.length > 0 && (
-        <Row title="Без строки сметы" sub={loose.length === 1 ? loose[0].title : `расходов: ${loose.length}. Входят в «Потрачено» сверх строк сметы`} plan={DASH} paid={fmtMoney(looseSum)} rest="">
+        <Row title="Без строки сметы" sub={loose.length === 1 ? loose[0].title : `расходов: ${loose.length}. Входят в «Потрачено» сверх строк сметы`} plan={DASH} paid={fmtMoney(looseSum)} rest={looseOwed > 0 ? <Owed sum={looseOwed} /> : ""}>
           {loose.map(e => <ExpenseLine key={e.id} e={e} act={canLink && !pastIds.has(e.creditor_id) ? { ...act, link: onLink } : act} />)}
         </Row>
       )}
@@ -206,7 +213,7 @@ export function ActiveEstimate({ order, estimates, obligations, expenses, act, o
           {past.map(o => (
             <div key={o.creditor_id} style={{ display: "flex", justifyContent: "space-between", gap: 12, fontSize: 11, color: "#6B6355", padding: "5px 0" }}>
               <span>{o.title}{o.planned_executor && `, ${o.planned_executor}`}</span>
-              <span style={num}>план {fmtMoney(o.planned_amount)}{o.paid > 0 && `, оплачено ${fmtMoney(o.paid)}`}</span>
+              <span style={num}>план {fmtMoney(o.planned_amount)}{o.paid - owedOf(o) > 0 && `, оплачено ${fmtMoney(o.paid - owedOf(o))}`}{owedOf(o) > 0 && <>, <Owed sum={owedOf(o)} /></>}</span>
             </div>
           ))}
           <Button size="sm" style={{ fontSize: 13, marginTop: 10 }} onClick={onNewSet} disabled={creating}><Plus size={12} /> Новая смета</Button>
