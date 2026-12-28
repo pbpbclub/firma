@@ -578,6 +578,18 @@ def ensure_fixed_obligations_schema():
         if "accrue_from" not in fo_cols:
             # YYYY-MM: раньше этого месяца не начислять — шаблон был выключен (28.12.2026)
             conn.execute("ALTER TABLE fixed_obligations ADD COLUMN accrue_from TEXT")
+        # Решение о месяце — запись, а не догадка по тексту: 'manual' — внесён в лицевой счёт
+        # руками (ledger_id), 'skipped' — начисление удалили, снова не создавать (28.12.2026).
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS fixed_accrual_marks (
+                fixed_id   TEXT NOT NULL,
+                period     TEXT NOT NULL,
+                kind       TEXT NOT NULL CHECK (kind IN ('manual', 'skipped')),
+                amount     REAL,
+                ledger_id  TEXT,
+                created_at TEXT DEFAULT (datetime('now')),
+                PRIMARY KEY (fixed_id, period)
+            )""")
         conn.commit()
     finally:
         conn.close()

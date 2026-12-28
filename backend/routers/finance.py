@@ -1761,9 +1761,9 @@ def update_creditor(creditor_id: str, body: CreditorPatch):
                          (body.closed_reason, creditor_id))
         elif body.status in ("open", "partial"):
             conn.execute("UPDATE creditors SET closed_at = NULL, closed_reason = NULL WHERE id = ?", (creditor_id,))
-        elif body.status is None and data.get("paid") is not None:
-            now = conn.execute("SELECT paid FROM creditors WHERE id = ?", (creditor_id,)).fetchone()
-            creditor_payments.reopen_if_unpaid(conn, row, now["paid"] or 0)
+        elif body.status is None and {"paid", "total"} & data.keys():
+            now = conn.execute("SELECT paid, total FROM creditors WHERE id = ?", (creditor_id,)).fetchone()
+            creditor_payments.reopen_if_unpaid(conn, row, now["paid"] or 0, now["total"] or 0)
         # Полностью погашенное не остаётся открытым: иначе строка висит в «Мы должны»
         # с нулевым остатком и в долге подрядчика. Порог 0.01 — деньги в REAL (Б3).
         conn.execute("""
@@ -1800,6 +1800,11 @@ def delete_creditor(creditor_id: str):
                 "message": f"По обязательству «{row['name']}» прошли деньги (оплачено {paid:g} ₽, "
                            f"покрыто расходами {covered:g} ₽) — закрой, а не удаляй"})
         conn.execute("DELETE FROM creditors WHERE id = ?", (creditor_id,))
+        conn.execute("DELETE FROM creditor_payments WHERE creditor_id = ?", (creditor_id,))
+        if row["kind"] == "fixed" and row["fixed_id"]:
+            # Удалили начисление месяца — это решение, календарь его не возвращает
+            conn.execute("""INSERT OR REPLACE INTO fixed_accrual_marks (fixed_id, period, kind)
+                            VALUES (?, ?, 'skipped')""", (row["fixed_id"], row["period"]))
         audit(conn, "creditor", creditor_id, "delete",
               f"Удалено обязательство «{row['name']}» ({row['total']:g} ₽, оплачено {row['paid']:g})",
               before_row=row)
@@ -1847,19 +1852,23 @@ def _months(start: str, end: str) -> List[str]:
     return out
 
 
-def _accrued_by_hand(conn, t: dict) -> dict:
-    """{месяц: сумма} — начисления мастеру за этот шаблон, внесённые в лицевой счёт руками.
+def _mark_by_hand(conn, t: dict) -> None:
+    """Запомнить месяцы шаблона, начисленные мастеру руками в лицевом счёте.
 
-    Месяц — из текста («Аренда мастерской — 2026-11»), нет — из даты проводки. За тот же
-    расход считаем проводку вне заказов и обязательств, где названо имя шаблона либо
-    совпала сумма и главное слово имени («аренда за ноябрь»)."""
+    Месяц — из текста («Аренда мастерской — 2026-11»), нет — из даты проводки. Проводка вне
+    заказов и обязательств: названо имя шаблона либо совпала сумма и главное слово имени («аренда
+    за ноябрь»). Набралось меньше суммы шаблона («доплата 500») — месяц не начислен.
+    Запись, а не вывод на лету: сменят сумму или мастера шаблона — старый месяц не задвоится."""
     import re as _re
+    # Проводку удалили — месяц снова свободен
+    conn.execute("""DELETE FROM fixed_accrual_marks WHERE fixed_id = ? AND kind = 'manual'
+                       AND NOT EXISTS (SELECT 1 FROM master_ledger l WHERE l.id = ledger_id)""", (t["id"],))
     if not t["master_id"]:
-        return {}
+        return
     name = (t["name"] or "").casefold().strip()
     stems = [w[:5] for w in _re.findall(r"\w{5,}", name)]
-    out: dict = {}
-    for r in conn.execute("""SELECT amount, happened_at, note FROM master_ledger
+    found: dict = {}
+    for r in conn.execute("""SELECT id, amount, happened_at, note FROM master_ledger
                               WHERE master_id = ? AND kind = 'accrual' AND creditor_id IS NULL AND order_id IS NULL""",
                           (t["master_id"],)):
         note = (r["note"] or "").casefold()
@@ -1867,14 +1876,17 @@ def _accrued_by_hand(conn, t: dict) -> dict:
         if not ((name and name in note) or (same_sum and any(s in note for s in stems))):
             continue
         named = _re.search(r"\b\d{4}-(?:0[1-9]|1[0-2])\b", note)
-        period = named.group(0) if named else (r["happened_at"] or "")[:7]
-        out[period] = round(out.get(period, 0) + (r["amount"] or 0), 2)
-    return out
+        was = found.get(period := named.group(0) if named else (r["happened_at"] or "")[:7], (0, None))
+        found[period] = (round(was[0] + (r["amount"] or 0), 2), r["id"])
+    for period, (amount, lid) in found.items():
+        if amount >= (t["amount"] or 0) - 0.01:
+            conn.execute("""INSERT OR IGNORE INTO fixed_accrual_marks (fixed_id, period, kind, amount, ledger_id)
+                            VALUES (?, ?, 'manual', ?, ?)""", (t["id"], period, amount, lid))
 
 
 def _accrue_fixed(conn, upto: Optional[str] = None) -> int:
     """Начислить постоянные расходы ПО КАЛЕНДАРЮ: каждый месяц от начала шаблона до upto
-    (не дальше текущего), кроме уже начисленных — строкой или руками. Без commit.
+    (не дальше текущего), кроме уже начисленных — строкой или руками — и удалённых. Без commit.
 
     Начало — месяц создания шаблона, после выключения — месяц включения (accrue_from). Учёт
     уже начат позже (первая строка или ручная проводка) — месяцы до него задним числом не
@@ -1883,7 +1895,8 @@ def _accrue_fixed(conn, upto: Optional[str] = None) -> int:
     made = 0
     for t in [dict(r) for r in conn.execute("SELECT * FROM fixed_obligations WHERE active = 1").fetchall()]:
         have = {r[0] for r in conn.execute("SELECT period FROM creditors WHERE fixed_id = ?", (t["id"],))}
-        have |= set(_accrued_by_hand(conn, t))
+        _mark_by_hand(conn, t)
+        have |= {r[0] for r in conn.execute("SELECT period FROM fixed_accrual_marks WHERE fixed_id = ?", (t["id"],))}
         start = max((t["created_at"] or _current_month())[:7], t["accrue_from"] or "", min(have, default=""))
         day = min(max(int(t["pay_day"] or 1), 1), 28)
         for period in _months(start, end):
@@ -1948,8 +1961,12 @@ def list_fixed_obligations(month: Optional[str] = None):
             row = {**t, "creditor_id": None, "month_total": None, "paid": 0.0,
                    "debt": None, "status": None, "due_date": None,
                    "finance_tx_id": None, "zenmoney_tx_id": None, "linked_txs": [],
-                   # начислено проводкой лицевого счёта — своей строки у месяца нет
-                   "accrued_by_hand": None if inst else _accrued_by_hand(conn, t).get(month)}
+                   # своей строки у месяца нет: внесён проводкой лицевого счёта либо начисление удалили
+                   "accrued_by_hand": None, "skipped": False}
+            mark = None if inst else conn.execute(
+                "SELECT kind, amount FROM fixed_accrual_marks WHERE fixed_id = ? AND period = ?", (t["id"], month)).fetchone()
+            if mark:
+                row.update(accrued_by_hand=mark["amount"], skipped=mark["kind"] == "skipped")
             if inst:
                 row.update({
                     "creditor_id": inst["id"],

@@ -1935,6 +1935,16 @@ def _order_money(conn, oid: str) -> list[str]:
             if (c["paid"] or 0) > 0.01 or cov.get(c["id"], {}).get("covered", 0) > 0.01]
     if paid:
         found.append(f"оплаченные обязательства: {len(paid)}")
+    # _transit_facts сбой чтения zenmoney.db глотает; здесь «не прочитали» — не «выплат нет»
+    try:
+        z = get_zenmoney()
+        try:
+            z.execute("SELECT 1 FROM zm_links LIMIT 1")
+        finally:
+            z.close()
+    except sqlite3.OperationalError as e:
+        if "no such table" not in str(e):
+            raise HTTPException(503, "Не удалось проверить выплаты фин-агента — повтори через минуту") from e
     tf = _transit_facts(conn).get(oid) or {}
     zm = (tf.get("fact") or 0) + (tf.get("fact_extra") or 0)
     if zm and not found:
@@ -2855,7 +2865,7 @@ def update_expense(order_id: str, expense_id: str, body: ExpenseIn):
     Форма ссылку на операцию не шлёт, и раньше правка названия стирала её: списание
     возвращалось в «Разноску», а трата задваивалась (28.12.2026). Отвязать от банка —
     явно: `finance_tx_id: null` / `zenmoney_tx_id: null`."""
-    from creditor_payments import expense_edited
+    from creditor_payments import adopt_legacy, expense_edited
     conn = get_production()
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -2865,6 +2875,9 @@ def update_expense(order_id: str, expense_id: str, body: ExpenseIn):
         ).fetchone()
         if not r:
             raise HTTPException(status_code=404, detail="Not found")
+        adopt_legacy(conn, r)
+        # Снятое явно обязательство автопривязка по операции не возвращает
+        drop_creditor = "creditor_id" in body.model_fields_set and not body.creditor_id
         body = body.model_copy(update={k: r[k] for k in ExpenseIn.model_fields
                                        if k not in body.model_fields_set})
         _validate_expense(body)
@@ -2877,7 +2890,7 @@ def update_expense(order_id: str, expense_id: str, body: ExpenseIn):
                       payment_source = ?, accountable_person_id = ?, extra_id = ?, settled_by = ?
                WHERE id = ?""",
             (body.title.strip(), body.amount, body.category, body.supplier, body.master_id,
-             body.expense_date, _autolink_creditor(conn, r["order_id"], body),
+             body.expense_date, None if drop_creditor else _autolink_creditor(conn, r["order_id"], body),
              body.finance_tx_id, body.zenmoney_tx_id,
              body.payment_source, body.accountable_person_id if body.payment_source == "accountable" else None,
              extra_id, body.settled_by, expense_id)
@@ -2942,6 +2955,8 @@ def split_expense(order_id: str, expense_id: str, body: SplitIn):
             raise HTTPException(
                 status_code=400,
                 detail=f"Сумма частей {total:.2f} не сходится с расходом {r['amount']:.2f}")
+        from creditor_payments import adopt_legacy, expense_split
+        adopt_legacy(conn, r)
         group_id = r["group_id"] or str(uuid4())
         first = body.parts[0]
         first_title = (first.title or "").strip() or r["title"]
@@ -2990,7 +3005,6 @@ def split_expense(order_id: str, expense_id: str, body: SplitIn):
                 title=p_title, amount=p.amount, category=p.category,
                 payment_source=r["payment_source"], expense_date=r["expense_date"]))
         # Откат части вернёт обязательству ровно её сумму
-        from creditor_payments import expense_split
         expense_split(conn, expense_id, [(eid, p.amount) for eid, p in zip([expense_id] + new_ids, body.parts)
                                          if not p.purpose])
         conn.commit()

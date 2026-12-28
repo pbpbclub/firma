@@ -52,13 +52,13 @@ def _creditor(conn, cid: str):
     return row
 
 
-def reopen_if_unpaid(conn, before, paid: float) -> None:
-    """Закрытое ОПЛАТОЙ и больше не оплаченное снова открыто. Закрытое по другой причине
-    (заказ завершён, признано, списано) не трогаем: её снимает своя дверь."""
-    total, was = before["total"] or 0, before["paid"] or 0
+def reopen_if_unpaid(conn, before, paid: float, total: float | None = None) -> None:
+    """Закрытое ОПЛАТОЙ и больше не оплаченное (или подорожавшее до total) снова открыто. Закрытое
+    по другой причине (заказ завершён, признано, списано) не трогаем: её снимает своя дверь."""
+    was_total = before["total"] or 0
     by_payment = before["closed_reason"] == "paid_in_full" or (
-        before["closed_reason"] is None and was >= total - _EPS)
-    if before["status"] == "closed" and by_payment and paid < total - _EPS:
+        before["closed_reason"] is None and (before["paid"] or 0) >= was_total - _EPS)
+    if before["status"] == "closed" and by_payment and paid < (was_total if total is None else total) - _EPS:
         conn.execute("UPDATE creditors SET status = 'open', closed_at = NULL, closed_reason = NULL WHERE id = ?",
                      (before["id"],))
 
@@ -112,11 +112,30 @@ def _is_legacy_payment(conn, e, cred, source: str) -> bool:
 
 
 def undo_expenses(conn, rows) -> list[str]:
-    """Откат нескольких расходов разом; → id обязательств, снова ставших долгом."""
+    """Единственный откат на все входы: удаление расхода, группы, отвязка. Зовётся до DELETE; → id обязательств, снова ставших долгом."""
     touched: set = set()
+    for e in rows:
+        adopt_legacy(conn, e)
     for i, e in enumerate(rows):
         touched.update(_undo_expense(conn, e, gone={x["id"] for x in rows[:i]}))
     return sorted(touched)
+
+
+def adopt_legacy(conn, e) -> None:
+    """Записать оплату «Разноски», сделанной до появления creditor_payments, — дальше она живёт
+    по общим правилам. Звать ДО правки, разбивки или удаления расхода: сразу за все его соседние
+    части той же операции, иначе первая запись сделала бы остальные «новыми» и немыми."""
+    source = "bank" if e["finance_tx_id"] else "zen" if e["zenmoney_tx_id"] else None
+    cred = conn.execute("SELECT * FROM creditors WHERE id = ?", (e["creditor_id"],)).fetchone() if e["creditor_id"] else None
+    if not source or not cred or not _is_legacy_payment(conn, e, cred, source):
+        return
+    tx_id = str(e[COL[source]])
+    parts = [x for x in conn.execute(f"SELECT * FROM expenses WHERE creditor_id = ? AND CAST({COL[source]} AS TEXT) = ?",
+                                     (cred["id"], tx_id)).fetchall() if _is_legacy_payment(conn, x, cred, source)]
+    for x in parts:
+        amount = min(x["amount"] or 0, _legacy_part(conn, cred))
+        if amount > 0:
+            record(conn, cred["id"], source, tx_id, amount, x["id"])
 
 
 def _undo_expense(conn, e, gone=frozenset()) -> list[str]:
@@ -127,11 +146,6 @@ def _undo_expense(conn, e, gone=frozenset()) -> list[str]:
         conn.execute("DELETE FROM creditor_payments WHERE id = ?", (p["id"],))
         if conn.execute("SELECT 1 FROM creditors WHERE id = ?", (p["creditor_id"],)).fetchone():
             touched.append((p["creditor_id"], p["source"], p["tx_id"], p["amount"]))
-    if not touched and e["creditor_id"]:
-        source = "bank" if e["finance_tx_id"] else "zen" if e["zenmoney_tx_id"] else None
-        cred = conn.execute("SELECT * FROM creditors WHERE id = ?", (e["creditor_id"],)).fetchone()
-        if source and cred and _is_legacy_payment(conn, e, cred, source):
-            touched.append((cred["id"], source, str(e[COL[source]]), min(e["amount"] or 0, _legacy_part(conn, cred))))
     for cid, source, tx_id, amount in touched:
         before = _creditor(conn, cid)
         _move_paid(conn, cid, -amount)
@@ -147,7 +161,7 @@ def _undo_expense(conn, e, gone=frozenset()) -> list[str]:
 
 def expense_edited(conn, old, new) -> None:
     """Правка расхода, который оплатил обязательство: сменили сумму — сдвинуть оплату,
-    сняли операцию или обязательство — вернуть её."""
+    сняли операцию или обязательство — вернуть её. До UPDATE вызывающий зовёт adopt_legacy."""
     if any(old[k] != new[k] for k in ("creditor_id", "finance_tx_id", "zenmoney_tx_id")):
         undo_expenses(conn, [old])
         return
@@ -160,7 +174,7 @@ def expense_edited(conn, old, new) -> None:
 
 def expense_split(conn, expense_id: str, parts: list[tuple[str, float]]) -> None:
     """Расход разбили на части: оплата делится по тем, что остались на обязательстве (id, сумма);
-    ушедшее из заказа его больше не гасит. Старая разноска записи не имеет — её части узнаёт _is_legacy_payment."""
+    ушедшее из заказа его больше не гасит. До разбивки вызывающий зовёт adopt_legacy."""
     p = conn.execute("SELECT * FROM creditor_payments WHERE expense_id = ?", (expense_id,)).fetchone()
     if not p:
         return
@@ -194,7 +208,8 @@ def link(conn, cid: str, source: str, tx_id: str, amount: float | None = None) -
         if same and (any(r["order_id"] != cred["order_id"] for r in same) or (cred["paid"] or 0) > _EPS):
             raise HTTPException(409, "Операция уже разнесена расходом — обязательство ею второй раз не оплатить")
         others = conn.execute(
-            f"""SELECT COALESCE((SELECT SUM(amount) FROM creditor_payments WHERE source = :s AND tx_id = :t), 0)
+            f"""SELECT COALESCE((SELECT SUM(amount) FROM creditor_payments
+                                        WHERE source = :s AND tx_id = :t AND creditor_id IN (SELECT id FROM creditors)), 0)
                      + COALESCE((SELECT SUM(paid) FROM creditors c WHERE CAST(c.{col} AS TEXT) = :t AND NOT EXISTS (
                            SELECT 1 FROM creditor_payments p WHERE p.creditor_id = c.id AND p.source = :s AND p.tx_id = :t)), 0)""",
             {"s": source, "t": tx_id}).fetchone()[0]
@@ -205,8 +220,17 @@ def link(conn, cid: str, source: str, tx_id: str, amount: float | None = None) -
             raise HTTPException(409, "Операция уже целиком ушла на другое обязательство — сначала отвяжи её там")
     # Факт заказа не берёт creditors.paid, если обязательство покрыто расходом: оплата мимо
     # «Разноски» рядом с таким расходом выпала бы из себестоимости.
-    if conn.execute("SELECT 1 FROM expenses WHERE creditor_id = ?", (cid,)).fetchone():
+    if conn.execute("""SELECT 1 FROM expenses WHERE creditor_id = :c OR (order_id = :o AND (
+                           CAST(finance_tx_id AS TEXT) = :f OR CAST(zenmoney_tx_id AS TEXT) = :z))""",
+                    {"c": cid, "o": cred["order_id"], "f": str(cred["finance_tx_id"] or "") or None,
+                     "z": str(cred["zenmoney_tx_id"] or "") or None}).fetchone():
         raise HTTPException(409, "Обязательство уже оплачивают расходами — разнеси операцию через «Разноску»")
+    rest = max(round((cred["total"] or 0) - (cred["paid"] or 0), 2), 0)
+    if amount is None and free > rest + _EPS:
+        # Молча положить всё — переплата, молча обрезать — остаток операции потеряется. Решает человек.
+        raise HTTPException(409, {"code": "amount_needed", "free": free, "rest": rest,
+                                  "message": f"От операции свободно {free:g} ₽, а по обязательству осталось {rest:g} ₽ — "
+                                             "укажи, сколько из неё сюда"})
     amount = free if amount is None else round(amount, 2)
     if amount <= 0 or amount > free + _EPS:
         raise HTTPException(400, f"Сумма должна быть от 0 до {free:g} ₽ — столько от операции ещё свободно")
@@ -245,6 +269,14 @@ def unlink(conn, cid: str, source: str, tx_id: str) -> str:
     audit(conn, "creditor", cid, "unlink", f"Обязательство «{cred['name']}»: оплата {amount:g} ₽ отвязана от операции",
           before_row=cred)
     return "unlinked"
+
+
+def paid_past_expenses(conn, cid: str) -> float:
+    """Сколько оплачено НЕ расходами (прямая привязка, сумма руками). Факт заказа и лицевой счёт
+    такую часть видят, только пока на обязательстве нет ни одного расхода."""
+    paid = conn.execute("SELECT paid FROM creditors WHERE id = ?", (cid,)).fetchone()[0] or 0
+    spent = conn.execute("SELECT COALESCE(SUM(amount), 0) FROM expenses WHERE creditor_id = ?", (cid,)).fetchone()[0]
+    return max(round(paid - spent, 2), 0)
 
 
 def linked_txs(conn) -> dict[str, list[dict]]:

@@ -147,6 +147,7 @@ def test_legacy_link_returns_only_its_part(bank):
 def test_one_tx_on_two_obligations_by_parts(bank):
     cred(bank, "c1", "Лист 5", 10000)
     cred(bank, "c2", "Лист 8", 30000)
+    assert refused(409, link, "c1", 79)["code"] == "amount_needed" and state(bank)[0] == 0
     link("c1", 79, amount=10000)
     assert link("c2", 79)["paid"] == 30000
     cred(bank, "c3", "Лист 9", 100)
@@ -183,12 +184,12 @@ def test_lowering_paid_by_hand_reopens(c):
 
 def test_group_rollback_returns_each_obligation(bank):
     from routers.expenses import _allocated_ids, delete_group
-    cred(bank, "c1", "Пётр", 15000, paid=5000)                        # 5 000 внесены руками раньше
+    cred(bank, "c1", "Пётр", 10000)
     cred(bank, "c2", "Иван", 60000)
     r = spread(79, (10000, "c1"), (20000, "c2"), (10000, "c2"))
-    assert state(bank)[:2] == (15000, "closed") and state(bank, "c2")[0] == 30000
+    assert state(bank)[:2] == (10000, "closed") and state(bank, "c2")[0] == 30000
     assert delete_group(r["group_id"])["obligations_returned"] == ["c1", "c2"]
-    assert state(bank) == (5000, "open", None) and state(bank, "c2") == (0, "open", None)
+    assert state(bank) == (0, "open", None) and state(bank, "c2") == (0, "open", None)
     assert "79" not in _allocated_ids()[0]
 
 
@@ -335,3 +336,96 @@ def test_owner_and_ordinary_accounts_still_work(users):
     add_user(CreateUserRequest(email=" New@X.ru ", name="n", password="password7"), users)
     assert login(LoginRequest(email="new@x.ru", password="password7"))["user"]["email"] == "new@x.ru"
     refused(400, add_user, CreateUserRequest(email="NEW@x.ru", name="n", password="password7"), users)
+
+
+# ── находки ревью Code monkey 28.12.2026 ─────────────────────────────────────
+
+def test_spread_over_direct_payment_is_refused(bank):
+    """Расход на обязательстве выключил бы прямую оплату из факта: 25 000 вместо 40 000."""
+    cred(bank, "c1", "Пётр", 40000)
+    link("c1", 77)
+    assert "15000" in refused(409, spread, 78, (25000, "c1"))
+    assert link("c1", 78)["paid"] == 40000 and fact(bank) == 40000
+
+
+def test_two_spreads_on_one_obligation(bank):
+    cred(bank, "c1", "Пётр", 40000)
+    spread(77, (15000, "c1")); spread(78, (25000, "c1"))
+    assert state(bank)[:2] == (40000, "closed") and fact(bank) == 40000
+    refused(409, spread, 78, (25000, None))
+
+
+def old_spread(db, *amounts):
+    cred(db, "c1", "Пётр", 40000, paid=40000, status="closed", closed_reason="paid_in_full", finance_tx_id="79")
+    for i, a in enumerate(amounts):
+        exp(db, f"e{i}", a, source="bank", finance_tx_id="79", creditor_id="c1", group_id="g")
+
+
+def test_old_spread_edit_and_split_return_everything(bank):
+    from routers.orders import SplitIn, SplitPart, delete_expense, split_expense
+    old_spread(bank, 30000, 10000)
+    edit("e0", amount=20000)
+    assert state(bank)[:2] == (30000, "open")
+    split_expense("o1", "e1", SplitIn(parts=[SplitPart(amount=6000, category="work"),
+                                             SplitPart(amount=4000, category="other", purpose="stock")]))
+    assert state(bank)[0] == 26000
+    delete_expense("o1", "e1")
+    assert state(bank) == (20000, "open", "79")
+    delete_expense("o1", "e0")
+    assert state(bank) == (0, "open", None)
+
+
+def test_second_link_refused_when_first_tx_is_an_expense(bank):
+    cred(bank, "c1", "Пётр", 40000)
+    exp(bank, "e1", 15000, finance_tx_id="77")
+    link("c1", 77)
+    assert fact(bank) == 15000
+    refused(409, link, "c1", 78)
+
+
+def test_raising_total_reopens(c):
+    from routers.finance import CreditorPatch, update_creditor
+    cred(c, "c1", "Пётр", 40000, paid=40000, status="closed", closed_reason="paid_in_full")
+    assert update_creditor("c1", CreditorPatch(paid=40000, total=50000))["status"] == "open"
+
+
+def test_explicit_null_creditor_is_not_relinked(bank):
+    cred(bank, "c1", "Пётр", 40000)
+    eid = spread(77, (15000, "c1"))["items"][0]["id"]
+    r = edit(eid, amount=15000, creditor_id=None)
+    assert r["creditor_id"] is None and r["finance_tx_id"] == "77" and state(bank) == (0, "open", None)
+
+
+def test_deleted_obligation_frees_its_tx(bank):
+    from routers.expenses import _allocated_ids
+    from routers.finance import CreditorPatch, delete_creditor, update_creditor
+    cred(bank, "c1", "Пётр", 40000)
+    link("c1", 77)
+    update_creditor("c1", CreditorPatch(paid=0))
+    delete_creditor("c1")
+    assert "77" not in _allocated_ids()[0]
+
+
+def test_by_hand_month_survives_price_and_master_change(c, december):
+    from routers.finance import FixedObligationPatch, accrue_fixed_obligations, update_fixed_obligation
+    ins(c, "masters", id="m2", name="Иван", role="Мастер")
+    fixed(c)
+    cred(c, "s", "Аренда мастерской", 4000, order_id=None, kind="fixed", period="2026-09", fixed_id="f1")
+    by_hand(c, "l1", "2026-11-03", "аренда за ноябрь")
+    update_fixed_obligation("f1", FixedObligationPatch(amount=5000, master_id="m2"))
+    accrue_fixed_obligations()
+    assert periods(c) == ["2026-09", "2026-10", "2026-12"]
+    c.execute("DELETE FROM master_ledger WHERE id='l1'"); c.commit()  # проводку сняли — месяц снова к начислению
+    accrue_fixed_obligations()
+    assert "2026-11" in periods(c)
+
+
+def test_deleted_month_stays_deleted_and_surcharge_is_not_a_month(c, december):
+    from routers.finance import accrue_fixed_obligations, delete_creditor, list_fixed_obligations
+    fixed(c)
+    by_hand(c, "l1", "2026-10-21", "Аренда мастерской — доплата", 500)
+    accrue_fixed_obligations()
+    assert "2026-10" in periods(c)
+    delete_creditor(one(c, "SELECT id FROM creditors WHERE period='2026-11'"))
+    item = list_fixed_obligations("2026-11")["items"][0]
+    assert item["creditor_id"] is None and item["skipped"] and "2026-11" not in periods(c)

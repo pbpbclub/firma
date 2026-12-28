@@ -95,7 +95,7 @@ def _allocated_ids() -> tuple[set, set, bool]:
                             degraded = True
             try:
                 # вторая и следующие оплаты одного обязательства в его поле не помещаются (28.12.2026)
-                for r in conn.execute("SELECT DISTINCT source, tx_id FROM creditor_payments"):
+                for r in conn.execute("SELECT DISTINCT source, tx_id FROM creditor_payments WHERE creditor_id IN (SELECT id FROM creditors)"):
                     (bank if r[0] == "bank" else zen).add(str(r[1]))
             except sqlite3.OperationalError as e:
                 if "no such table" not in str(e):
@@ -506,7 +506,7 @@ def create_from_tx(body: FromTxIn):
     """Разнести транзакцию на 1..N заказов. N>1 — одна поездка на несколько заказов."""
     from routers.orders import EXPENSE_CATEGORIES, _check_extra
     from routers.general_expenses import PURPOSES, LEDGER_PURPOSES
-    from creditor_payments import record as record_payment
+    from creditor_payments import paid_past_expenses, record as record_payment
 
     if body.source not in ("bank", "zen"):
         raise HTTPException(status_code=400, detail="source must be bank|zen")
@@ -596,13 +596,12 @@ def create_from_tx(body: FromTxIn):
 
     conn = get_production()
     try:
-        if body.source == "zen":
-            conn.execute("BEGIN IMMEDIATE")
-            _, fresh_zen_done, degraded = _allocated_ids()
-            if degraded:
-                raise HTTPException(503, "Фирма не смогла проверить существующие привязки")
-            if str(body.tx_id) in fresh_zen_done:
-                raise HTTPException(409, "Транзакция уже разнесена")
+        conn.execute("BEGIN IMMEDIATE")
+        fresh_bank, fresh_zen, degraded = _allocated_ids()
+        if degraded:
+            raise HTTPException(503, "Фирма не смогла проверить существующие привязки")
+        if str(body.tx_id) in (fresh_bank if body.source == "bank" else fresh_zen):
+            raise HTTPException(409, "Транзакция уже разнесена")
         # Мастер обязан существовать: непустой, но выдуманный id создавал расход,
         # который не виден ни в заказе (order_id IS NULL), ни на одном лицевом счёте
         # (_entries ищет по master_id) — ровно то, что проверка должна была исключить.
@@ -642,8 +641,15 @@ def create_from_tx(body: FromTxIn):
             cred, paid_cred = a.creditor_id, None
             if cred:
                 # Строка гасит конкретное обязательство — двигаем paid и линкуем tx.
-                c = conn.execute("SELECT id, total, paid FROM creditors WHERE id = ? AND order_id = ?", (cred, oid)).fetchone()
+                c = conn.execute("SELECT id, name, total, paid FROM creditors WHERE id = ? AND order_id = ?", (cred, oid)).fetchone()
                 if c:
+                    # Первый же расход на обязательстве выключает его paid из факта и лицевого счёта:
+                    # прежняя оплата мимо расходов пропала бы, и мастеру заплатили бы дважды.
+                    past = paid_past_expenses(conn, cred)
+                    if past > 0.01:
+                        raise HTTPException(409, f"По обязательству «{c['name']}» уже оплачено {past:g} ₽ без расхода. "
+                                                 "Привяжи и эту операцию к нему в «Обязательствах» либо отвяжи прежнюю "
+                                                 "оплату и разнеси обе")
                     new_paid = round((c["paid"] or 0) + a.amount, 2)
                     # Погашено целиком — закрываем С ПРИЧИНОЙ: строка без closed_reason
                     # читалась лицевым счётом как «списано», а не «оплачено».

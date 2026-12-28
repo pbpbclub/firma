@@ -4,7 +4,7 @@ import { Loading } from "../components/ui/Loading";
 import { EmptyState } from "../components/ui/EmptyState";
 import { Briefcase, MagnifyingGlass, X, ArrowsClockwise, Tag, PencilSimple, Trash, LinkSimple, Eye, EyeSlash } from "@phosphor-icons/react";
 import { zenmoneyApi, payeeRulesApi, mastersApi, customersApi, financeApi, inboxApi } from "../api";
-import { errText } from "../components/closing/shared";
+import { LinkAmount } from "../components/money/LinkAmount";
 import { getUser, useMe } from "../auth";
 import { ThirdPartyBlock, ThirdPartyModal, ThirdPartyTag, useThirdParty } from "../components/money/ThirdParty";
 import { AllocNote } from "../components/money/AllocNote";
@@ -372,8 +372,9 @@ function LinkZenModal({ tx, creditorByZenTx, onClose }: {
   });
 
   const link = useMutation({
-    mutationFn: ({ creditorId, unlink }: { creditorId: string; unlink?: boolean }) =>
-      (unlink ? financeApi.unlinkCreditorTx : financeApi.linkCreditorTx)(creditorId, "zen", String(tx.id)),
+    mutationFn: ({ creditorId, unlink, amount }: { creditorId: string; unlink?: boolean; amount?: number }) => unlink
+      ? financeApi.unlinkCreditorTx(creditorId, "zen", String(tx.id))
+      : financeApi.linkCreditorTx(creditorId, "zen", String(tx.id), amount),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["creditors-all"] }); qc.invalidateQueries({ queryKey: ["alloc-map"] }); onClose(); },
   });
 
@@ -393,7 +394,8 @@ function LinkZenModal({ tx, creditorByZenTx, onClose }: {
           <div style={{ fontSize: 14, fontWeight: 700, color: "#1A1A1A" }}>{tx.payee || tx.comment || "—"}</div>
           <div style={{ fontSize: 11, color: "#A89070", marginTop: 2 }}>{tx.date} · −{fmtAmt(tx.outcome)}</div>
         </div>
-        {link.isError && <div style={{ padding: "8px 20px", fontSize: 11, color: "#8B3A3A" }}>{errText(link.error)}</div>}
+        {link.isError && <LinkAmount key={link.submittedAt} error={link.error} pending={link.isPending}
+          onAmount={amount => link.mutate({ ...link.variables!, amount })} />}
         {currentCreditor && (
           <div style={{ padding: "8px 20px", background: "#F2FDF5", borderBottom: "1px solid #D0EDD8", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <div style={{ fontSize: 11, color: "#4A7C59" }}><LinkSimple size={11} style={{ marginRight: 4 }} />Привязано: <strong>{currentCreditor.name}</strong></div>

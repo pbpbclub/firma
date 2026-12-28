@@ -4,7 +4,7 @@ import { Loading } from "../components/ui/Loading";
 import { QueryError } from "../components/ui/QueryError";
 import { EmptyState } from "../components/ui/EmptyState";
 import { financeApi, zenmoneyApi, ordersApi, paymentsApi, inboxApi } from "../api";
-import { errText } from "../components/closing/shared";
+import { LinkAmount } from "../components/money/LinkAmount";
 import { PaymentAllocator, allocReady, allocPayload, type Alloc as PayAlloc } from "../components/money/PaymentAllocator";
 import { MagnifyingGlass, X, LinkSimple } from "@phosphor-icons/react";
 import { ColumnFilter, AmountFilter, PeriodFilter } from "../components/TableFilters";
@@ -77,8 +77,9 @@ function LinkCreditorModal({ tx, creditorByFinTx, onClose }: {
   });
 
   const link = useMutation({
-    mutationFn: ({ creditorId, unlink }: { creditorId: string; unlink?: boolean }) =>
-      (unlink ? financeApi.unlinkCreditorTx : financeApi.linkCreditorTx)(creditorId, "bank", String(tx.id)),
+    mutationFn: ({ creditorId, unlink, amount }: { creditorId: string; unlink?: boolean; amount?: number }) => unlink
+      ? financeApi.unlinkCreditorTx(creditorId, "bank", String(tx.id))
+      : financeApi.linkCreditorTx(creditorId, "bank", String(tx.id), amount),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["creditors-all"] }); qc.invalidateQueries({ queryKey: ["alloc-map"] }); onClose(); },
   });
 
@@ -106,7 +107,8 @@ function LinkCreditorModal({ tx, creditorByFinTx, onClose }: {
           </div>
         </div>
 
-        {link.isError && <div style={{ padding: "8px 20px", fontSize: 11, color: "#8B3A3A" }}>{errText(link.error)}</div>}
+        {link.isError && <LinkAmount key={link.submittedAt} error={link.error} pending={link.isPending}
+          onAmount={amount => link.mutate({ ...link.variables!, amount })} />}
         {/* Already linked */}
         {currentCreditor && (
           <div style={{ padding: "8px 20px", background: "#F2FDF5", borderBottom: "1px solid #D0EDD8", display: "flex", justifyContent: "space-between", alignItems: "center" }}>

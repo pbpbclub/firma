@@ -5,7 +5,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Loading } from "../components/ui/Loading";
 import { EmptyState } from "../components/ui/EmptyState";
 import { financeApi, zenmoneyApi, ordersApi, ledgerApi, snoozeApi, mastersApi } from "../api";
-import { errText } from "../components/closing/shared";
+import { LinkAmount } from "../components/money/LinkAmount";
 import { SnoozeModal } from "../components/money/SnoozeModal";
 import { useNavigate } from "react-router-dom";
 import { Bank, X, Check, Plus, LinkSimple, BellSlash, ArrowCounterClockwise } from "@phosphor-icons/react";
@@ -884,8 +884,10 @@ function LinkTxModal({ creditor, onClose }: { creditor: any; onClose: () => void
   });
 
   const link = useMutation({
-    mutationFn: ({ txId, unlink }: { txId: string; unlink?: boolean }) =>
-      (unlink ? financeApi.unlinkCreditorTx : financeApi.linkCreditorTx)(creditor.id, tab === "finance" ? "bank" : "zen", txId),
+    mutationFn: ({ txId, unlink, amount }: { txId: string; unlink?: boolean; amount?: number }) => {
+      const source = tab === "finance" ? "bank" : "zen";
+      return unlink ? financeApi.unlinkCreditorTx(creditor.id, source, txId) : financeApi.linkCreditorTx(creditor.id, source, txId, amount);
+    },
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["creditors"] }); qc.invalidateQueries({ queryKey: ["fixed-obligations"] }); onClose(); },
   });
 
@@ -928,7 +930,8 @@ function LinkTxModal({ creditor, onClose }: { creditor: any; onClose: () => void
         </div>
 
         {/* Already linked */}
-        {link.isError && <div style={{ padding: "8px 20px", fontSize: 11, color: "#8B3A3A" }}>{errText(link.error)}</div>}
+        {link.isError && <LinkAmount key={link.submittedAt} error={link.error} pending={link.isPending}
+          onAmount={amount => link.mutate({ ...link.variables!, amount })} />}
         {linked.map((t: any) => (
           <div key={t.tx_id} style={{ padding: "8px 20px", background: "#F2FDF5", borderBottom: "1px solid #D0EDD8", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <div style={{ fontSize: 11, color: "#4A7C59" }}>
@@ -1769,6 +1772,7 @@ function FixedTab() {
                 <div style={{ fontSize: 13, fontWeight: 500, color: "#1A1A1A" }}>{f.name}</div>
                 {f.master_name && <div style={{ fontSize: 10, color: "#A89070", marginTop: 2 }}>→ {f.master_name} (в лицевой счёт)</div>}
                 {!f.active && <div style={{ fontSize: 10, color: "#A89070", marginTop: 2 }}>выключено</div>}
+                {f.skipped && <div style={{ fontSize: 10, color: "#A89070", marginTop: 2 }}>начисление за месяц удалено</div>}
                 {f.accrued_by_hand != null && <div style={{ fontSize: 10, color: "#A89070", marginTop: 2 }}>начислено вручную в лицевом счёте: {fmt(f.accrued_by_hand)}</div>}
               </div>
               <div style={{ fontSize: 12, color: "#6B6355", paddingRight: 16, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontFamily: SANS }}>

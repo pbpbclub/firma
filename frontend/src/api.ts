@@ -170,8 +170,8 @@ export const financeApi = {
   updateCreditor: (id: string, data: { paid?: number; total?: number; description?: string; status?: string; due_date?: string }) =>
     api.patch(`/finance/creditors/${id}`, data).then((r) => r.data),
   // Оплату операцией считает сервер: экран называет операцию, а не сумму
-  linkCreditorTx: (id: string, source: "bank" | "zen", tx_id: string) =>
-    api.post(`/finance/creditors/${id}/link-tx`, { source, tx_id }).then((r) => r.data),
+  linkCreditorTx: (id: string, source: "bank" | "zen", tx_id: string, amount?: number) =>
+    api.post(`/finance/creditors/${id}/link-tx`, { source, tx_id, amount }).then((r) => r.data),
   unlinkCreditorTx: (id: string, source: "bank" | "zen", tx_id: string) =>
     api.post(`/finance/creditors/${id}/unlink-tx`, { source, tx_id }).then((r) => r.data),
   deleteCreditor: (id: string) =>
