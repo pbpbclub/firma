@@ -429,3 +429,12 @@ def test_deleted_month_stays_deleted_and_surcharge_is_not_a_month(c, december):
     delete_creditor(one(c, "SELECT id FROM creditors WHERE period='2026-11'"))
     item = list_fixed_obligations("2026-11")["items"][0]
     assert item["creditor_id"] is None and item["skipped"] and "2026-11" not in periods(c)
+
+
+def test_order_is_not_deleted_when_payouts_are_unreadable(c, monkeypatch):
+    from routers import orders
+    def broken():
+        raise sqlite3.OperationalError("unable to open database file")
+    monkeypatch.setattr(orders, "get_zenmoney", broken)
+    refused(503, orders.delete_order, "o1")
+    assert one(c, "SELECT COUNT(*) FROM orders WHERE id='o1'") == 1

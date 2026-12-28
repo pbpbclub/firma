@@ -7,6 +7,7 @@ from typing import Optional, List
 from uuid import uuid4
 from db import get_production, get_zenmoney
 from money import money
+import sqlite3
 import textsearch
 from auth import get_current_user
 from audit import audit
