@@ -144,6 +144,8 @@ export function ClosingDocModal({ id, onClose, onOpen }: { id: string; onClose: 
               {([["Продавец", "seller"], ["Покупатель", "buyer"]] as const).map(([t, s]) => <div key={s}><span style={{ color: "#A89070" }}>{t}: </span>
                 {d[`${s}_name`] || "—"}{d[`${s}_inn`] && ` · ИНН ${d[`${s}_inn`]}`}{d[`${s}_kpp`] && ` · КПП ${d[`${s}_kpp`]}`}</div>)}
               <div><span style={{ color: "#A89070" }}>Основание: </span>{d.basis || "—"}</div>
+              {d.payment_docs?.length > 0 && <div><span style={{ color: "#A89070" }}>Платёжный документ (5): </span>
+                {d.payment_docs.map((x: any) => `№ ${x.number} от ${x.date.split("-").reverse().join(".")}`).join(", ")}</div>}
               {d.vat_total > 0 && <div><span style={{ color: "#A89070" }}>В т.ч. НДС: </span>{fmtAmount(d.vat_total)} ₽</div>}
               {d.external_id && <div><span style={{ color: "#A89070" }}>Внешний ID: </span>{d.external_id}</div>}
               {d.notes && <div><span style={{ color: "#A89070" }}>Заметка: </span>{d.notes}</div>}

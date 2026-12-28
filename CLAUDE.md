@@ -825,6 +825,9 @@ true` — UI честно говорит «парного движения не 
 - 🔒 **Своего счётчика номеров нет** — номер называет человек, `number-hint` показывает последние. Выпуск только
   «без НДС» (УПД статус 2); подписания, отправки и доступа к СБИС нет.
 - Автор — `учётка · агент`: MCP шлёт `X-Firma-Client`. Реквизиты ИП — `backend/requisites.py` (общие со счётом).
+- **Строка (5) УПД — `closing_docs.payment_docs`** (28.12.2026, решение Юры): `[{number, date}]` в черновике/PATCH, сверяется с
+  приходами выписки (`finance.db.transactions.doc_num` + дата; нет — 400 `payment_doc_not_found`). 🔒 Само не заполняется и из
+  `basis` не угадывается: п/п заказа — только подсказкой в `warnings`; пусто — прочерк. Выпущенные не меняются.
 - MCP: find_closing_docs, get_closing_doc, closing_docs_review (issues|coverage|numbers), preview_import/import_closing_docs,
   create_closing_doc_draft, update_closing_doc, create_closing_doc_revision, preview_issue/issue_closing_doc,
   link/unlink/void/restore_closing_doc, attach_closing_doc_file, acknowledge_closing_doc_issue, export_closing_doc_file. Сквозной тест —

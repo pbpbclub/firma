@@ -2820,6 +2820,9 @@ def ensure_closing_docs_schema():
               created_at     TEXT NOT NULL DEFAULT (datetime('now')),
               updated_at     TEXT
             )""")
+        # Строка (5) УПД: JSON [{number, date}], сверено с выпиской (closing_docs._payment_docs)
+        if "payment_docs" not in {r[1] for r in conn.execute("PRAGMA table_info(closing_docs)")}:
+            conn.execute("ALTER TABLE closing_docs ADD COLUMN payment_docs TEXT")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS closing_doc_lines (
               id         TEXT PRIMARY KEY,

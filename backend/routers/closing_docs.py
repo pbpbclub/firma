@@ -30,9 +30,9 @@ from pydantic import BaseModel, ConfigDict, Field
 import textsearch
 from audit import audit, current_actor
 from auth import get_current_user
-from closing_pdf import render_pdf
+from closing_pdf import payment_docs_text, render_pdf
 from closing_xml import MAX_XML, parse_upd
-from db import CLOSING_ROOT, get_production
+from db import CLOSING_ROOT, get_finance, get_production
 from routers.dossiers import resolve_order, safe_filename
 from routers.media import file_auth
 from requisites import SUPPLIER
@@ -127,6 +127,13 @@ class ImportIn(BaseModel):
     preview_key: Optional[str] = None
 
 
+class PaymentDocIn(BaseModel):
+    """Платёжное поручение для строки (5) УПД."""
+    model_config = _strict
+    number: str = Field(min_length=1, max_length=30)
+    date: date
+
+
 class DraftIn(BaseModel):
     model_config = _strict
     kind: Literal["upd", "act"]
@@ -135,6 +142,7 @@ class DraftIn(BaseModel):
     doc_date: Optional[date] = None
     buyer: Optional[Party] = None       # пусто — клиент заказа
     basis: Optional[str] = Field(None, max_length=1000)
+    payment_docs: Optional[List[PaymentDocIn]] = Field(None, max_length=20)   # строка (5) УПД
     lines: Optional[List[LineIn]] = Field(None, max_length=500)   # пусто — активная смета заказов
     notes: Optional[str] = Field(None, max_length=2000)
 
@@ -150,6 +158,7 @@ class PatchIn(BaseModel):
     seller: Optional[Party] = None
     buyer: Optional[Party] = None
     basis: Optional[str] = Field(None, max_length=1000)
+    payment_docs: Optional[List[PaymentDocIn]] = Field(None, max_length=20)   # строка (5); [] — очистить
     lines: Optional[List[LineIn]] = Field(None, max_length=500)
     total: Optional[float] = None
     vat_total: Optional[float] = None
@@ -322,6 +331,62 @@ def _name(d: dict) -> str:
 def _touch(conn, doc_id: str):
     conn.execute("UPDATE closing_docs SET row_version = row_version + 1, updated_at = datetime('now') "
                  "WHERE id = ?", (doc_id,))
+
+
+def _payment_docs(docs: Optional[List[PaymentDocIn]], kind: str) -> Optional[str]:
+    """Реквизиты строки (5) — только те, что есть в выписке: приход с этим номером и датой. JSON или None."""
+    if not docs:
+        return None
+    if kind != "upd":
+        _fail(400, "payment_docs_upd_only", "платёжное поручение (строка 5) указывается только в УПД")
+    out = []
+    try:
+        fin = get_finance()
+        try:
+            for x in docs:
+                num, day = x.number.strip(), x.date.isoformat()
+                dates = [r[0][:10] for r in fin.execute(
+                    "SELECT DISTINCT date FROM transactions WHERE direction = 'in' AND TRIM(doc_num) = ? ORDER BY date DESC", (num,))]
+                if day not in dates:
+                    _fail(400, "payment_doc_not_found", f"в выписке нет поступления по п/п № {num} от {day}"
+                          + (f"; с этим номером есть: {', '.join(dates[:5])}" if dates else "") + " — проверь номер и дату")
+                if {"number": num, "date": day} not in out:
+                    out.append({"number": num, "date": day})
+        finally:
+            fin.close()
+    except sqlite3.Error:
+        log.exception("closing docs: выписка недоступна")
+        _fail(503, "statement_unavailable", "выписка банка недоступна — номер п/п проверить нечем, повтори позже")
+    return json.dumps(out, ensure_ascii=False)
+
+
+def _order_payment_docs(conn, order_ids: List[str]) -> List[dict]:
+    """П/п из выписки, разнесённые на заказы, — подсказка; в документ сами не попадают."""
+    ids = [str(r[0]) for o in order_ids for r in conn.execute(
+        "SELECT bank_tx_id FROM payments WHERE order_id = ? AND bank_tx_id IS NOT NULL", (o,))]
+    if not ids:
+        return []
+    try:
+        fin = get_finance()
+        try:
+            return [{"number": r[0].strip(), "date": r[1][:10]} for r in fin.execute(
+                "SELECT DISTINCT doc_num, date FROM transactions WHERE direction = 'in' AND TRIM(COALESCE(doc_num,'')) <> '' "
+                f"AND CAST(id AS TEXT) IN ({','.join('?' * len(ids))}) ORDER BY date", ids)]
+        finally:
+            fin.close()
+    except sqlite3.Error:
+        return []
+
+
+def _payment_docs_warnings(conn, d: dict, order_ids: List[str]) -> List[str]:
+    if d["kind"] != "upd":
+        return []
+    known = _order_payment_docs(conn, order_ids)
+    if not d["payment_docs"]:
+        return ["строка (5) пустая, в PDF будет прочерк" + (
+            f"; по заказу в выписке п/п № {payment_docs_text(known)} — передай нужные в payment_docs" if known else "")]
+    alien = [x for x in json.loads(d["payment_docs"]) if x not in known]
+    return [f"строка (5): п/п № {payment_docs_text(alien)} есть в выписке, но не разнесено на заказ документа"] if alien else []
 
 
 def _write_lines(conn, doc_id: str, lines: List[dict]):
@@ -727,6 +792,7 @@ _HIDDEN = ("payload_hash", "number_key", "seller_key")
 def _brief(r) -> dict:
     d = {k: v for k, v in dict(r).items() if k not in _HIDDEN}
     d["name"], d["orders"] = _name(d), json.loads(d["orders"])
+    d["payment_docs"] = json.loads(d["payment_docs"]) if d.get("payment_docs") else []
     d["effective"] = bool(d["effective"])
     d["unlinked"] = _r(d["total"] - d["linked"])
     return d
@@ -1049,8 +1115,9 @@ def create_draft(body: DraftIn):
              "edo_status": "none", "source": "firma", "number": _clean(body.number),
              "doc_date": body.doc_date.isoformat() if body.doc_date else None,
              "seller_name": me["name"], "seller_inn": me["inn"], "seller_kpp": None, "seller_address": me["address"],
-             **buyer, "basis": _clean(body.basis), "total": total, "vat_total": _r(sum(i["vat_amount"] for i in lines)),
+             **buyer, "basis": _clean(body.basis), "payment_docs": _payment_docs(body.payment_docs, body.kind), "total": total, "vat_total": _r(sum(i["vat_amount"] for i in lines)),
              "notes": _clean(body.notes)}
+        warnings += _payment_docs_warnings(conn, d, [o["id"] for o in orders])
         did = _insert(conn, d, lines)
         _write_links(conn, did, shares)
         audit(conn, "closing_doc", did, "create", f"Черновик: {KIND[body.kind]}, {_rub(total)}, заказы: "
@@ -1089,6 +1156,10 @@ def patch_doc(doc_id: str, body: PatchIn):
         for f in ("number", "external_id", "basis", "edo_note", "notes"):
             if f in sent:
                 new[f] = _clean(getattr(body, f))
+        if "payment_docs" in sent:
+            new["payment_docs"] = _payment_docs(body.payment_docs, new["kind"])
+        elif new["kind"] != "upd":
+            new["payment_docs"] = None      # строка (5) есть только в УПД
         if "doc_date" in sent:
             new["doc_date"] = body.doc_date.isoformat() if body.doc_date else None
         for side in ("seller", "buyer"):
@@ -1133,7 +1204,8 @@ def patch_doc(doc_id: str, body: PatchIn):
         if "lines" in sent:
             _write_lines(conn, doc_id, lines)
         _touch(conn, doc_id)
-        shown = [f"{k}: {d[k] if d[k] is not None else '—'} → {new[k] if new[k] is not None else '—'}"
+        show = lambda k, v: "—" if v is None else payment_docs_text(v) if k == "payment_docs" else v   # noqa: E731
+        shown = [f"{k}: {show(k, d[k])} → {show(k, new[k])}"
                  for k in changed if k not in _HIDDEN]
         if lines != before["lines"]:
             shown.append(f"строки: {len(before['lines'])} → {len(lines)}")
@@ -1160,7 +1232,7 @@ def create_revision(doc_id: str, body: RevisionIn):
         if any(x["status"] in ("issued", "registered") and x["revision"] > d["revision"] for x in chain):
             _fail(409, "not_latest", "это не последняя версия — исправляй последнюю")
         new = {k: d[k] for k in ("direction", "kind", "upd_function", "number", "doc_date", "seller_name", "seller_inn", "seller_kpp",
-                                 "seller_address", "buyer_name", "buyer_inn", "buyer_kpp", "buyer_address", "basis", "total",
+                                 "seller_address", "buyer_name", "buyer_inn", "buyer_kpp", "buyer_address", "basis", "payment_docs", "total",
                                  "vat_total", "root_id")}
         new.update(status="draft", edo_status="none", source="firma", corrects_id=doc_id,
                    revision=max(x["revision"] for x in chain) + 1,
@@ -1226,6 +1298,7 @@ def _issue_check(conn, d: dict, body: IssueIn) -> dict:
         warnings.append("нет адреса покупателя")
     if not d["basis"]:
         warnings.append("не указано основание")
+    warnings += _payment_docs_warnings(conn, d, [x["order_id"] for x in links])
     linked = _r(sum(x["amount"] for x in links))
     if not links:
         warnings.append("документ не привязан к заказу")
