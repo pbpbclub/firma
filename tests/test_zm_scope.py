@@ -163,9 +163,9 @@ def test_account_meta_endpoint_is_owner_only(scope_mod, monkeypatch):
     async def call(user):
         return await privacy.require_owner(user)
 
-    assert asyncio.get_event_loop().run_until_complete(call({"email": "yuranek@pbpb.club", "role": "viewer"}))
+    assert asyncio.run(call({"email": "yuranek@pbpb.club", "role": "viewer"}))
     try:
-        asyncio.get_event_loop().run_until_complete(call({"email": "nekrasovael@mail.ru", "role": "admin"}))
+        asyncio.run(call({"email": "nekrasovael@mail.ru", "role": "admin"}))
         assert False, "бухгалтер-админ не должен проходить гейт"
     except HTTPException as e:
         assert e.status_code == 403

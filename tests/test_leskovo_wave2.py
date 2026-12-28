@@ -247,7 +247,7 @@ class TestBrandId:
             conn.close()
         assert bid == mera
         # правка бренда через PATCH резолвит связь заново
-        asyncio.get_event_loop().run_until_complete(update_order("o-1", {"brand": "pbpb"}))
+        asyncio.run(update_order("o-1", {"brand": "pbpb"}))
         conn = db.get_production()
         try:
             row = conn.execute("SELECT brand, brand_id FROM orders WHERE id='o-1'").fetchone()
