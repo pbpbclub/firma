@@ -358,3 +358,45 @@ def test_order_delete_keeps_document(api, migrated):
     assert api.post(f"/d/{d['id']}/links/{gone['id']}/restore", json={"expected_version": d["row_version"]}).json()["detail"]["code"] == "order_deleted"
     tl = orders.order_timeline("o1", limit=50)
     assert any("38/26" in (x.get("summary") or "") for x in (tl if isinstance(tl, list) else next(v for v in tl.values() if isinstance(v, list))))
+
+
+def test_payment_docs_line_5(api):
+    import db
+    from closing_pdf import build_html
+    fin = db.get_finance()
+    fin.execute("CREATE TABLE transactions (id INTEGER PRIMARY KEY, date TEXT, direction TEXT, doc_num TEXT)")
+    fin.executemany("INSERT INTO transactions VALUES (?,?,?,?)", [
+        (77, "2026-09-21", "in", "2718"), (78, "2026-10-12", "in", "3001"), (79, "2026-09-21", "out", "555")])
+    fin.commit(); fin.close()
+
+    def line5(doc_id):
+        d = dict(api.db.execute("SELECT * FROM closing_docs WHERE id = ?", (doc_id,)).fetchone())
+        html = build_html(d, [], "1", True)
+        return html.split("К платежно-расчетному документу №:")[1].split('class="u">')[1].split("<")[0]
+    mk = lambda **k: api.post("/d/drafts", json={"kind": "upd", "links": [{"order": "ORD-901"}], **k})   # noqa: E731
+    # не передали — прочерк, даже если п/п назван в основании; подсказка из выписки
+    d = mk(basis="Счёт 1. Платёжное поручение № 2718 от 21.09.2026").json()
+    assert d["payment_docs"] == [] and line5(d["id"]) == "—"
+    assert any("2718 от 21.09.2026" in w for w in d["warnings"])
+    # нет в выписке, дата не та, списание — отказ
+    for num, day in (("9999", "2026-09-21"), ("2718", "2026-09-22"), ("555", "2026-09-21")):
+        r = mk(payment_docs=[{"number": num, "date": day}])
+        assert r.status_code == 400 and r.json()["detail"]["code"] == "payment_doc_not_found"
+    u = f"/d/{d['id']}"
+    d = api.patch(u, json={"expected_version": d["row_version"], "payment_docs": [{"number": "2718", "date": "2026-09-21"}]}).json()
+    assert line5(d["id"]) == "2718 от 21.09.2026" and "— → 2718 от 21.09.2026" in d["history"][0]["summary"]
+    b = {"number": "13", "doc_date": "2026-11-02", "expected_version": d["row_version"]}
+    p = api.post(u + "/issue-preview", json=b).json()
+    assert p["can_issue"] and not any("строка (5)" in w for w in p["warnings"])
+    d = api.post(u + "/issue", json={**b, "preview_key": p["preview_key"]}).json()
+    r = api.patch(u, json={"expected_version": d["row_version"], "payment_docs": []})
+    assert r.json()["detail"]["code"] == "doc_issued"
+    n = api.post(u + "/revision", json={"expected_version": d["row_version"]}).json()
+    assert n["payment_docs"] == [{"number": "2718", "date": "2026-09-21"}]
+    # есть в выписке, но оплата не этого заказа — предупреждение; несколько — через запятую
+    d = mk(payment_docs=[{"number": "2718", "date": "2026-09-21"}, {"number": "3001", "date": "2026-10-12"}]).json()
+    assert line5(d["id"]) == "2718 от 21.09.2026, 3001 от 12.10.2026"
+    assert any("3001 от 12.10.2026 есть в выписке, но не разнесено" in w for w in d["warnings"])
+    d = api.patch(f"/d/{d['id']}", json={"expected_version": d["row_version"], "payment_docs": []}).json()
+    assert line5(d["id"]) == "—"
+    assert mk(kind="act", payment_docs=[{"number": "2718", "date": "2026-09-21"}]).json()["detail"]["code"] == "payment_docs_upd_only"

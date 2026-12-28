@@ -116,8 +116,8 @@ def undo_expenses(conn, rows) -> list[str]:
     touched: set = set()
     for e in rows:
         adopt_legacy(conn, e)
-    for i, e in enumerate(rows):
-        touched.update(_undo_expense(conn, e, gone={x["id"] for x in rows[:i]}))
+    for e in rows:
+        touched.update(_undo_expense(conn, e))
     return sorted(touched)
 
 
@@ -138,9 +138,9 @@ def adopt_legacy(conn, e) -> None:
             record(conn, cred["id"], source, tx_id, amount, x["id"])
 
 
-def _undo_expense(conn, e, gone=frozenset()) -> list[str]:
+def _undo_expense(conn, e) -> list[str]:
     """Расход уходит (откат разноски, удаление, отвязка) — вернуть обязательству то, что он оплатил.
-    e — строка расхода ДО изменения, gone — уже откаченные вместе с ним."""
+    e — строка расхода ДО изменения."""
     touched = []
     for p in conn.execute("SELECT * FROM creditor_payments WHERE expense_id = ?", (e["id"],)).fetchall():
         conn.execute("DELETE FROM creditor_payments WHERE id = ?", (p["id"],))
@@ -149,11 +149,10 @@ def _undo_expense(conn, e, gone=frozenset()) -> list[str]:
     for cid, source, tx_id, amount in touched:
         before = _creditor(conn, cid)
         _move_paid(conn, cid, -amount)
-        # Другой расход той же операции ещё держит это обязательство (старая разноска частями).
-        held = {x["id"] for x in conn.execute(
-            f"SELECT id FROM expenses WHERE creditor_id = ? AND CAST({COL[source]} AS TEXT) = ?", (cid, tx_id))}
-        if not held - gone - {e["id"]}:
-            _release_tx(conn, cid, source, tx_id)
+        # Ссылку держит только оставшаяся ОПЛАТА (старые части записал adopt_legacy). Расход той же
+        # операции, который обязательство не оплачивал, её не держит: ссылка без записи читается
+        # как оплата до 28.12.2026, и за неё приняли бы следующую отметку руками.
+        _release_tx(conn, cid, source, tx_id)
         audit(conn, "creditor", cid, "unlink",
               f"Обязательство «{before['name']}»: оплата {amount:g} ₽ снята вместе с расходом", before_row=before)
     return [t[0] for t in touched]
@@ -302,12 +301,26 @@ def paid_past_expenses(conn, cid: str) -> float:
 def refuse_beside_direct(conn, cid: str | None, finance_tx_id=None, zenmoney_tx_id=None) -> None:
     """Расход вешают на обязательство, оплаченное прямой привязкой ДРУГОЙ операции: факт перестал бы
     видеть ту оплату. Отметку руками не считаем: расход к ней — обычно тот же платёж."""
-    if not cid:
+    cred = conn.execute("SELECT * FROM creditors WHERE id = ?", (cid,)).fetchone() if cid else None
+    if not cred:
         return
     own = {("bank", str(finance_tx_id or "")), ("zen", str(zenmoney_tx_id or ""))}
     direct = sum(p["amount"] for p in conn.execute(
         "SELECT source, tx_id, amount FROM creditor_payments WHERE creditor_id = ? AND expense_id IS NULL", (cid,))
         if (p["source"], p["tx_id"]) not in own)
+    # Привязка до 28.12.2026 записи не имеет: операция стоит только в поле обязательства.
+    for source, col in COL.items():
+        tx_id = str(cred[col] or "")
+        if not tx_id or (source, tx_id) in own or conn.execute(
+                "SELECT 1 FROM creditor_payments WHERE creditor_id = ? AND source = ? AND tx_id = ?",
+                (cid, source, tx_id)).fetchone():
+            continue
+        # Операция уже стоит в заказе расходом — она в факте, прятать нечего.
+        if conn.execute(f"SELECT 1 FROM expenses WHERE order_id IS ? AND CAST({col} AS TEXT) = ?",
+                        (cred["order_id"], tx_id)).fetchone():
+            continue
+        direct += min(_legacy_part(conn, cred), paid_past_expenses(conn, cid))
+        break  # старая часть paid одна на оба поля
     if direct > _EPS:
         raise HTTPException(409, f"Обязательство уже оплачено операцией на {direct:g} ₽ без расхода — с расходом она выпадет "
                                  "из себестоимости. Внеси расход без обязательства либо сначала отвяжи ту операцию")

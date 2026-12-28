@@ -2857,6 +2857,9 @@ def ensure_closing_docs_schema():
               created_at     TEXT NOT NULL DEFAULT (datetime('now')),
               updated_at     TEXT
             )""")
+        # Строка (5) УПД: JSON [{number, date}], сверено с выпиской (closing_docs._payment_docs)
+        if "payment_docs" not in {r[1] for r in conn.execute("PRAGMA table_info(closing_docs)")}:
+            conn.execute("ALTER TABLE closing_docs ADD COLUMN payment_docs TEXT")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS closing_doc_lines (
               id         TEXT PRIMARY KEY,
@@ -2916,6 +2919,42 @@ def ensure_closing_docs_schema():
         conn.execute("CREATE INDEX IF NOT EXISTS idx_closing_doc_links_order ON closing_doc_links(order_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_closing_docs_root ON closing_docs(root_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_closing_doc_files_sha ON closing_doc_files(sha256)")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def ensure_handover_schema():
+    """Подтверждённая фактическая сдача (28.12.2026) — источник события для YOS, контракт в routers/handovers.py.
+    Строки не удаляются и не правятся, только отзываются: по id приёмник помнит, что уже доставил.
+    FK на orders нет намеренно: событие переживает удаление заказа."""
+    conn = get_production()
+    try:
+        conn.execute("""CREATE TABLE IF NOT EXISTS handover_events (
+            id             TEXT PRIMARY KEY NOT NULL,
+            order_id       TEXT NOT NULL,
+            stage_key      TEXT NOT NULL CHECK (trim(stage_key) <> ''),
+            stage_title    TEXT,
+            handed_over_on TEXT NOT NULL CHECK (handed_over_on IS date(handed_over_on)),
+            confirm_source TEXT NOT NULL CHECK (confirm_source IN
+                             ('signed_act','customer_message','yura','accountant','other')),
+            confirm_ref    TEXT NOT NULL CHECK (trim(confirm_ref) <> ''),
+            confirmed_by   TEXT NOT NULL CHECK (trim(confirmed_by) <> ''),
+            created_at     TEXT NOT NULL DEFAULT (datetime('now')),
+            revoked_at     TEXT,
+            revoke_reason  TEXT)""")
+        conn.execute("""CREATE UNIQUE INDEX IF NOT EXISTS ux_handover_live
+                        ON handover_events(order_id, stage_key) WHERE revoked_at IS NULL""")
+        conn.execute("""CREATE TRIGGER IF NOT EXISTS trg_handover_no_delete BEFORE DELETE ON handover_events
+                        BEGIN SELECT RAISE(ABORT, 'handover_events: строку не удаляют, а отзывают'); END""")
+        conn.execute("""CREATE TRIGGER IF NOT EXISTS trg_handover_frozen BEFORE UPDATE ON handover_events
+                        WHEN OLD.revoked_at IS NOT NULL OR NEW.revoked_at IS NULL
+                          OR (NEW.id, NEW.order_id, NEW.stage_key, NEW.handed_over_on, NEW.confirm_source,
+                              NEW.confirm_ref, NEW.confirmed_by, NEW.created_at)
+                             IS NOT (OLD.id, OLD.order_id, OLD.stage_key, OLD.handed_over_on, OLD.confirm_source,
+                                     OLD.confirm_ref, OLD.confirmed_by, OLD.created_at)
+                          OR NEW.stage_title IS NOT OLD.stage_title
+                        BEGIN SELECT RAISE(ABORT, 'handover_events: событие не правят, а отзывают'); END""")
         conn.commit()
     finally:
         conn.close()

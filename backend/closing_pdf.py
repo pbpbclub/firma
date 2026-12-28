@@ -4,6 +4,7 @@
 23.12.2026). УПД — рекомендованная форма (письмо ФНС ММВ-20-3/96@ + ПП 1137), графы
 прослеживаемости не печатаются: таких товаров нет.
 """
+import json
 import subprocess
 import tempfile
 from pathlib import Path
@@ -32,7 +33,13 @@ def _rudate(s) -> str:
     return f"{s[8:10]}.{s[5:7]}.{s[:4]}" if s else "—"
 
 
-_env.filters.update(money=_money, price=_price, qty=_qty, rudate=_rudate, okei=lambda u: OKEI.get((u or "").strip(". ").lower(), "—"))
+def payment_docs_text(v) -> str:
+    """Строка (5): «2718 от 21.09.2026, …». Не заданы — пусто (в форме прочерк), из основания не угадываем."""
+    docs = json.loads(v) if isinstance(v, str) else v
+    return ", ".join(f"{x['number']} от {_rudate(x['date'])}" for x in docs or [])
+
+
+_env.filters.update(paydocs=payment_docs_text, money=_money, price=_price, qty=_qty, rudate=_rudate, okei=lambda u: OKEI.get((u or "").strip(". ").lower(), "—"))
 
 _CSS = """<!DOCTYPE html><meta charset="utf-8"><style>
 *{box-sizing:border-box} body{font-family:'Liberation Sans',Arial,sans-serif;font-size:8.5pt;color:#000;margin:0}
@@ -57,7 +64,7 @@ _UPD = _CSS + """{% if draft %}<div class="wm">ЧЕРНОВИК</div>{% endif %}
 &nbsp;&nbsp; Исправление № {{ d.revision or '—' }} от {{ d.revision_date|rudate }} (1а)</td></tr>
 {{ row('Продавец:', d.seller_name, '2') }}{{ row('Адрес:', d.seller_address, '2а') }}{{ row('ИНН/КПП продавца:', d.seller_inn, '2б') }}
 {{ row('Грузоотправитель и его адрес:', '—', '3') }}{{ row('Грузополучатель и его адрес:', '—', '4') }}
-{{ row('К платежно-расчетному документу №:', '—', '5') }}
+{{ row('К платежно-расчетному документу №:', d.payment_docs|paydocs, '5') }}
 {{ row('Документ об отгрузке:', '№ п/п 1' ~ ('-' ~ lines|length if lines|length > 1 else '') ~ ' № ' ~ (d.number or '______') ~ ' от ' ~ (d.doc_date|rudate), '5а') }}
 {{ row('Покупатель:', d.buyer_name, '6') }}{{ row('Адрес:', d.buyer_address, '6а') }}
 {{ row('ИНН/КПП покупателя:', (d.buyer_inn or '—') ~ (' / ' ~ d.buyer_kpp if d.buyer_kpp else ''), '6б') }}

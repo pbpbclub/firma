@@ -2339,6 +2339,11 @@ def order_timeline(order_id: str, limit: int = Query(50, le=200)):
                   WHERE a.entity_type = 'closing_doc' AND a.entity_id IN
                         (SELECT doc_id FROM closing_doc_links WHERE order_id = :oid)
                  UNION ALL
+                 SELECT a.id, a.created_at, a.action, a.entity_type, a.summary, 0
+                   FROM audit_log a
+                  WHERE a.entity_type = 'handover' AND a.entity_id IN
+                        (SELECT id FROM handover_events WHERE order_id = :oid)
+                 UNION ALL
                  SELECT a.id, a.created_at, a.action, a.entity_type, a.summary, 1
                    FROM audit_log a
                   WHERE a.action = 'delete'
@@ -2696,9 +2701,20 @@ def _autolink_creditor(conn, oid: str, body: ExpenseIn) -> Optional[str]:
     """Расход, оплативший обязательство, должен знать об этом — иначе двойной счёт.
 
     Если creditor_id не указан явно, ищем обязательство того же заказа с той же
-    транзакцией банка/ZenMoney (правило дедупа, см. _plan_fact)."""
+    транзакцией банка/ZenMoney (правило дедупа, см. _plan_fact). В поле обязательства
+    помещается одна операция — вторая и следующие лежат в creditor_payments."""
     if body.creditor_id:
         return body.creditor_id
+    # Сначала — обязательство, где операция ВТОРАЯ: по полю инвариант её не узнает, и расход
+    # посчитался бы рядом с оплатой. Дальше откажет refuse_beside_direct.
+    for source, col, tx_id in (("bank", "finance_tx_id", body.finance_tx_id), ("zen", "zenmoney_tx_id", body.zenmoney_tx_id)):
+        r = tx_id and conn.execute(
+            f"""SELECT c.id FROM creditor_payments p JOIN creditors c ON c.id = p.creditor_id
+                 WHERE c.order_id = ? AND p.source = ? AND p.tx_id = ? AND p.expense_id IS NULL
+                   AND COALESCE(CAST(c.{col} AS TEXT), '') != p.tx_id""",
+            (oid, source, str(tx_id))).fetchone()
+        if r:
+            return r["id"]
     if body.finance_tx_id:
         r = conn.execute(
             "SELECT id FROM creditors WHERE order_id = ? AND finance_tx_id = ?", (oid, body.finance_tx_id)

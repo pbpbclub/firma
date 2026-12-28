@@ -496,3 +496,87 @@ def test_second_operation_is_known_to_report_and_self_transfers(bank):
     cred(bank, "c1", "Пётр", 40000)
     ins(bank, "creditor_payments", id="p1", creditor_id="c1", source="zen", tx_id="z-2", amount=100)
     assert "z-2" in self_transfers.referenced_ids(bank)
+
+
+# ── Третье ревью ─────────────────────────────────────────────────────────────
+
+def expense_doors(db, cid):
+    """Три двери, которыми на обязательство вешают расход 25 000 ₽ без ссылки на операцию."""
+    from routers.ledger import _settle_on_order
+    from routers.orders import ExpenseIn, add_expense, update_expense
+    new = dict(title="Работа", amount=25000, category="work", master_id="m1")
+    exp(db, "plain", 25000, master_id="m1")
+    return [lambda: add_expense("o1", ExpenseIn(**new, creditor_id=cid)),
+            lambda: update_expense("o1", "plain", ExpenseIn(**new, creditor_id=cid)),
+            lambda: _settle_on_order(db, order_id="o1", master=dict(id="m1", name="Пётр"), amount=25000,
+                                     settled_by="cash", creditor_id=cid)]
+
+
+@pytest.mark.parametrize("col", ["finance_tx_id", "zenmoney_tx_id"])
+@pytest.mark.parametrize("door", [0, 1, 2])
+def test_no_expense_door_hides_payment_linked_before_release(bank, door, col):
+    """Операцию привязали до выкладки: записи в creditor_payments нет, а прятать её всё равно нельзя."""
+    cred(bank, "c1", "Пётр", 40000, paid=15000, **{col: "77"})
+    doors = expense_doors(bank, "c1")
+    assert fact(bank) == 40000                                            # 15 000 привязкой + 25 000 расходом
+    assert "15000" in refused(409, doors[door])
+    assert fact(bank) == 40000 and state(bank)[0] == 15000
+
+
+@pytest.mark.parametrize("door", [0, 1, 2])
+def test_old_spread_and_hand_mark_still_accept_expense(bank, door):
+    """Старая «Разноска» уже стоит расходом, отметка руками — обычно тот же платёж: отказа нет."""
+    cred(bank, "c1", "Пётр", 40000, paid=15000, finance_tx_id="77")
+    exp(bank, "old", 15000, source="bank", finance_tx_id="77", creditor_id="c1", matched_by="inbox")
+    expense_doors(bank, "c1")[door]()
+    bank.execute("DELETE FROM expenses"); bank.commit()
+    cred(bank, "c2", "Пётр", 25000, paid=25000)
+    expense_doors(bank, "c2")[door]()
+
+
+def test_old_link_whose_operation_is_already_an_expense_is_not_a_reason_to_refuse(bank):
+    """Операция стоит в заказе расходом без creditor_id — она уже в факте, прятать нечего."""
+    from routers.orders import ExpenseIn, add_expense
+    cred(bank, "c1", "Пётр", 40000, paid=15000, finance_tx_id="77")
+    exp(bank, "e1", 15000, finance_tx_id="77")
+    assert fact(bank) == 15000
+    add_expense("o1", ExpenseIn(title="Работа", amount=25000, category="work", master_id="m1", creditor_id="c1"))
+    assert fact(bank) == 40000
+
+
+def test_expense_of_the_second_operation_is_not_counted_twice(bank):
+    """В поле обязательства помещается одна операция; вторую автопривязка обязана найти в creditor_payments."""
+    from routers.orders import ExpenseIn, add_expense
+    cred(bank, "c1", "Пётр", 40000)
+    link("c1", 77); link("c1", 78)
+    for tx, amount in (("77", 15000), ("78", 25000)):
+        refused(409, add_expense, "o1", ExpenseIn(title="Работа", amount=amount, category="work", master_id="m1", finance_tx_id=tx))
+        assert fact(bank) == 40000
+
+
+def test_second_operation_shared_with_another_obligation_is_still_found(bank):
+    """Операция 79: 10 000 второй оплатой на c1 и 30 000 первой на c2 — поле c2 не должно заслонить c1."""
+    from routers.orders import ExpenseIn, add_expense
+    cred(bank, "c1", "Пётр", 25000)
+    cred(bank, "c2", "Иван", 30000)
+    link("c1", 77); link("c1", 79, amount=10000); link("c2", 79)
+    assert fact(bank) == 55000
+    refused(409, add_expense, "o1", ExpenseIn(title="Работа", amount=40000, category="work", finance_tx_id="79"))
+    assert fact(bank) == 55000
+
+
+def test_rollback_releases_operation_that_no_longer_pays(bank):
+    """Вторая строка разноски только ссылалась на обязательство. Первую удалили — оплаты операцией
+    больше нет, и ссылка не остаётся: иначе следующую отметку руками сочли бы этой операцией."""
+    from routers.expenses import _allocated_ids
+    from routers.finance import CreditorPatch, update_creditor
+    from routers.orders import delete_expense
+    cred(bank, "c1", "Пётр", 40000)
+    paid, only_ref = (x["id"] for x in sorted(spread(78, (10000, "c1"), (15000, None))["items"], key=lambda x: x["amount"]))
+    assert state(bank) == (10000, "open", "78") and one(bank, f"SELECT creditor_id FROM expenses WHERE id='{only_ref}'") == "c1"
+    delete_expense("o1", paid)
+    assert state(bank) == (0, "open", None) and fact(bank) == 15000
+    assert "78" in _allocated_ids()[0]                                    # операцию держит оставшийся расход
+    update_creditor("c1", CreditorPatch(paid=5000))
+    delete_expense("o1", only_ref)
+    assert state(bank) == (5000, "open", None)                            # отметка руками цела
