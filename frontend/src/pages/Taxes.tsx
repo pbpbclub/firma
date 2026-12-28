@@ -60,7 +60,7 @@ function Quarters({ qs }: { qs: any[] }) {
     <HScroll>
       <table style={{ borderCollapse: "collapse", width: "100%", maxWidth: 900 }}>
         <thead><tr style={{ borderBottom: "1px solid #EDEBE6" }}><th />
-          {qs.map(q => <th key={q.quarter} style={{ ...cell, ...LABEL, fontWeight: 400 }}>Q{q.quarter}</th>)}</tr></thead>
+          {qs.map(q => <th key={q.quarter} style={{ ...cell, ...LABEL, fontWeight: 400 }}>Квартал {q.quarter}</th>)}</tr></thead>
         <tbody>
           {rows.map(([name, render, strong]) => (
             <tr key={name} style={{ borderBottom: "1px solid #F2EFE9" }}>
@@ -103,7 +103,7 @@ function History({ year }: { year: number }) {
         {!data.calculations.length && <div style={HINT}>За {year} год расчёты ещё не внесены</div>}
         {data.calculations.map((c: any) => (
           <Row key={c.id} color={gray(c.state !== "current")} right={fmt(c.due)}
-            left={`Q${c.quarter} · от ${fmtDate(c.calc_date)} · ${STATE[c.state]}${c.preliminary ? " · предварительный" : ""}`}
+            left={`Квартал ${c.quarter} · от ${fmtDate(c.calc_date)} · ${STATE[c.state]}${c.preliminary ? " · предварительный" : ""}`}
             sub={[`доход ${fmt(c.income_ytd)}`, c.source, c.note, c.void_reason].filter(Boolean).join(" · ")} />
         ))}
       </div>
@@ -113,7 +113,7 @@ function History({ year }: { year: number }) {
         {data.ens_entries.map((e: any) => (
           <Row key={e.id} color={gray(e.voided_at)} right={e.kind === "saldo" ? signed(e.amount) : fmt(e.amount)}
             left={`${fmtDate(e.entry_date)} · ${e.kind === "saldo" ? "сальдо ЕНС" : e.kind === "enp" ? "ЕНП не с р/с"
-              : `зачёт: ${TARGET[e.target]}${e.target_quarter ? ` Q${e.target_quarter}` : ""} ${e.target_year ?? ""}`}${e.voided_at ? " · аннулировано" : ""}`}
+              : `зачёт: ${TARGET[e.target]}${e.target_quarter ? `, квартал ${e.target_quarter},` : ""} ${e.target_year ?? ""}`}${e.voided_at ? " · аннулировано" : ""}`}
             sub={[e.doc, e.source, e.void_reason].filter(Boolean).join(" · ")} />
         ))}
       </div>
@@ -165,7 +165,7 @@ export default function Taxes() {
               : <CheckCircle size={17} style={{ color: "#4A7C59", flexShrink: 0, marginTop: 1 }} />}
             <div>
               <div style={{ fontSize: 14, fontWeight: 600, color: due > 0 ? debtColor(due, "out") : "#4A7C59" }}>
-                {due > 0 ? `УСН за Q${q.quarter}: доплатить ${fmt(due)} до ${fmtDate(q.deadline)}` : `УСН за Q${q.quarter}: доплаты нет`}
+                {due > 0 ? `УСН за квартал ${q.quarter}: доплатить ${fmt(due)} до ${fmtDate(q.deadline)}` : `УСН за квартал ${q.quarter}: доплаты нет`}
               </div>
               <div style={{ fontSize: 12, color: "#A89070", marginTop: 4 }}>
                 {q.check?.matches ? `Сошлось с бухгалтером от ${fmtDate(q.accountant.calc_date)}. ` : ""}
