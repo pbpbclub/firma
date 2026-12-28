@@ -54,6 +54,8 @@ export function PriceBreakdown({ order, paidTotal }: { order: any; paidTotal: nu
       </div>
       {entered != null && <div style={{ fontSize: 13, color: "#1A1A1A", background: "#FFF8F5", padding: "8px 10px", marginTop: 12 }}>
         Внесено <b style={{ ...num, fontWeight: 600 }}>{entered} %</b> расходов от плана. Если внесли не всё, прибыль на деле меньше.</div>}
+      {!pf.has_estimate && <div style={{ fontSize: 13, color: "#1A1A1A", background: "#FFF8F5", padding: "8px 10px", marginTop: 12 }}>
+        Сметы нет, поэтому в прибыли учтены только внесённые расходы.</div>}
       {order.plan_source === "draft" && <div style={{ fontSize: 11, color: "#6B6355", marginTop: 8 }}>По черновику сметы: с клиентом ещё не согласовано.</div>}
 
       <div style={{ display: "flex", justifyContent: "space-between", gap: 12, fontSize: 13, marginTop: 20, marginBottom: 8, flexWrap: "wrap" }}>
