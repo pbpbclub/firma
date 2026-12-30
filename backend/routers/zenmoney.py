@@ -8,6 +8,7 @@ from privacy import require_owner
 import third_party
 from zm_scope import ABROAD_LABEL, CURRENCY_SIGNS, scope_for
 import abroad_routes
+import textsearch
 import zm_merge
 import json
 import logging
@@ -261,6 +262,14 @@ def _decorate(r, scope, currency, rules, route_scope, unmerged) -> dict:
     return d
 
 
+def _account_match(conn, account: str) -> tuple[str, list[str]]:
+    """Счёт любой из ног по части названия. LIKE в SQLite не сворачивает регистр кириллицы,
+    поэтому обе стороны приводит textsearch; название ищем фразой, а не словами вразброс."""
+    textsearch.install(conn)
+    return ("(instr(fnorm(outcome_account), ?) > 0 OR instr(fnorm(income_account), ?) > 0)",
+            [textsearch.norm(account)] * 2)
+
+
 @router.get("/transactions")
 def get_transactions(
     month: Optional[str] = None,
@@ -291,16 +300,19 @@ def get_transactions(
             params += [f"{month}-01", f"{y2}-{m2:02d}-01"]
 
         if account:
-            # Фильтр проверяем линзой: LIKE по чужому названию иначе работал бы
+            # Фильтр проверяем линзой: поиск по чужому названию иначе работал бы
             # как «прощупать» приватный счёт по ответу (пусто/не пусто).
             if not scope.title_visible(account):
                 return []
-            sql += " AND (outcome_account LIKE ? OR income_account LIKE ?)"
-            params += [f"%{account}%", f"%{account}%"]
+            cond, vals = _account_match(conn, account)
+            sql += f" AND {cond}"
+            params += vals
 
         if search:
-            sql += " AND (payee LIKE ? OR comment LIKE ? OR tags LIKE ?)"
-            params += [f"%{search}%"] * 3
+            textsearch.install(conn)
+            cond, vals = textsearch.sql_match(search, ["payee", "comment", "tags"])
+            sql += f" AND {cond}"
+            params += vals
 
         # Лимит применяем ПОСЛЕ валютного отбора: иначе 200 строк выбирались бы
         # по всем контурам сразу и рублёвая лента редела бы на глазах.
@@ -368,11 +380,14 @@ def get_statement(
         if account:
             if not scope.title_visible(account):
                 raise HTTPException(404, "счёт не найден среди доступных")
-            sql += " AND (outcome_account LIKE ? OR income_account LIKE ?)"
-            params += [f"%{account}%"] * 2
+            cond, vals = _account_match(conn, account)
+            sql += f" AND {cond}"
+            params += vals
         if search:
-            sql += " AND (payee LIKE ? OR comment LIKE ?)"
-            params += [f"%{search}%"] * 2
+            textsearch.install(conn)
+            cond, vals = textsearch.sql_match(search, ["payee", "comment"])
+            sql += f" AND {cond}"
+            params += vals
         sql += " ORDER BY date DESC, changed DESC, id"
         rows = conn.execute(sql, params).fetchall()
         meta = dict(conn.execute("SELECT key, value FROM zm_meta WHERE key IN ('last_success_at')").fetchall())

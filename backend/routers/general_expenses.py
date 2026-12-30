@@ -160,6 +160,10 @@ def list_general(
 ):
     """Траты без заказа. Для stock показываем и остаток (amount), и уже списанное
     в заказы (сумма детей по stock_parent_id) — иначе непонятно, что стало с покупкой."""
+    if segment and segment != "none" and segment not in SEGMENTS:
+        # пустой список на опечатку читался бы как «расходов нет»
+        raise HTTPException(status_code=400,
+                            detail=f"Неизвестный сегмент segment={segment}; допустимо: {', '.join(SEGMENTS)}, none")
     conn = get_production()
     try:
         sql = ["SELECT e.*, m.name AS master_name FROM expenses e",

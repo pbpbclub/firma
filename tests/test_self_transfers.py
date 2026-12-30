@@ -191,3 +191,20 @@ def test_unconfirm_respects_visibility(env, migrated):
     assert migrated.execute("SELECT COUNT(*) FROM zm_self_transfer WHERE tx_id='g_in'").fetchone()[0] == 1
     zen.self_transfer_unconfirm("g_in", user=U)
     assert migrated.execute("SELECT COUNT(*) FROM zm_self_transfer WHERE tx_id='g_in'").fetchone()[0] == 0
+
+
+def test_statement_search_folds_cyrillic_case(env):
+    """SQLite LIKE не сворачивает регистр кириллицы: «юрий» и «платёжный» давали пустую выписку."""
+    zen = env["zen"]
+
+    def ids(**kw):
+        args = {"account": None, "direction": None, "currency": None, "search": None, **kw}
+        return {i["id"] for i in zen.get_statement("2026-12-01", "2026-12-12", offset=0, limit=500, user=U, **args)["items"]}
+
+    assert ids(search="эдуард") == {"t_out"}
+    assert ids(search="нет такого") == set()
+    assert ids(account="платёжный СЧЁТ") == ids(account="Платёжный счёт") != set()
+    feed = zen.get_transactions(month="2026-12", account="платёжный счёт", search="эдуард", currency=None, limit=50, user=U)
+    assert feed == []
+    feed = zen.get_transactions(month="2026-12", account=None, search="эдуард", currency=None, limit=50, user=U)
+    assert [r["id"] for r in feed] == ["t_out"]

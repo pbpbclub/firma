@@ -194,3 +194,12 @@ def test_list_shows_written_off(gconn):
     item = gen_mod.list_general(purpose="stock")["items"][0]
     assert item["amount"] == 600 and item["written_off"] == 400
     assert item["written_off_orders"] == "Спираль"
+
+
+def test_list_rejects_unknown_segment(gconn):
+    gen_mod.create_general(gen_mod.GeneralExpenseIn(title="отклики", amount=100, purpose="overhead", segment="mera_design"))
+    assert len(gen_mod.list_general(purpose=None, segment="mera_design")["items"]) == 1
+    assert gen_mod.list_general(purpose=None, segment="none")["items"] == []
+    with pytest.raises(HTTPException) as e:
+        gen_mod.list_general(purpose=None, segment="mera_desing")
+    assert e.value.status_code == 400 and "mera_design" in e.value.detail
