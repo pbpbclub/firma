@@ -170,3 +170,37 @@ def test_сегмент_ровно_один_раз_и_банк_не_трогае
     assert out["segment"] is None and out["finance_tx_id"] == "2"
     assert rep("pnl", "mera_design")["all"]["general_expense"] == 0
     assert bank() == bank_before
+
+
+def test_зачёт_не_считается_наличными(env):
+    from routers.ledger import recognize_work
+    import db
+    c = db.get_production()
+    c.execute("INSERT INTO expenses (id, order_id, title, amount, category, expense_date, source, master_id, "
+              "settled_by) VALUES ('e-off','o-1','Зачёт',2000,'work','2026-12-11','manual','m-1','offset')")
+    c.commit(); c.close()
+    res = recognize_work(_body(paid_expense_ids=["e-paid", "e-off"], expected_paid=9000))
+    assert (res["paid"], res["paid_cash"], res["paid_offset"], res["paid_advance"]) == (9000, 7000, 2000, 0)
+    assert res["rest_accepted"] == 6000
+
+
+def test_дата_не_iso_отказ_во_всех_дверях_лицевого_счёта(env):
+    from routers.ledger import (ContractorPayIn, EntryIn, OffsetIn, contractor_pay, create_entry,
+                                create_offset, recognize_work)
+    import db
+    bad = "12.12.2026"
+    before = _balance()
+    for call in (lambda: recognize_work(_body(work_date=bad)),
+                 lambda: create_entry(EntryIn(master_id="m-1", kind="accrual", amount=1, happened_at=bad)),
+                 lambda: create_offset(OffsetIn(master_id="m-1", amount=1, happened_at=bad)),
+                 lambda: contractor_pay(ContractorPayIn(master_id="m-1", amount=1, kind="advance",
+                                                        expense_date=bad))):
+        with pytest.raises(HTTPException) as ex:
+            call()
+        assert ex.value.status_code == 400 and bad in ex.value.detail
+    assert _balance() == before
+    res = recognize_work(_body(work_date=""))        # пусто — сегодня, а не пустая строка
+    c = db.get_production()
+    due, today = c.execute("SELECT due_date, date('now') FROM creditors WHERE id=?", (res["creditor_id"],)).fetchone()
+    c.close()
+    assert due == today

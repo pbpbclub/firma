@@ -23,6 +23,7 @@
 """
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
+from datetime import datetime
 from typing import Optional
 from uuid import uuid4
 
@@ -74,6 +75,21 @@ SETTLED_LABELS = {
     "third_party": "оплатой за него",
     "none":        "не оплачено",
 }
+
+
+def _iso_day(value: Optional[str], field: str) -> Optional[str]:
+    """Дата из тела запроса → канонический YYYY-MM-DD; пусто — None (в SQL станет «сегодня»).
+
+    Даты в базе сравниваются строками: «12.12.2026» записалось бы без ошибки и
+    сломало порядок ленты и сальдо на дату."""
+    s = (value or "").strip()
+    if not s:
+        return None
+    try:
+        return datetime.strptime(s, "%Y-%m-%d").date().isoformat()
+    except ValueError:
+        raise HTTPException(status_code=400,
+                            detail=f"{field}: дата в формате ГГГГ-ММ-ДД (например 2026-12-31), пришло «{s}»")
 
 
 def _master(conn, master_id: str) -> dict:
@@ -480,6 +496,7 @@ def create_entry(body: EntryIn):
         raise HTTPException(status_code=400, detail=f"kind must be one of {'|'.join(MANUAL_KINDS)}")
     if body.amount is None or (body.amount <= 0 and body.kind != "adjust"):
         raise HTTPException(status_code=400, detail="amount must be > 0 (отрицательная — только у adjust)")
+    happened_at = _iso_day(body.happened_at, "happened_at")
     conn = get_production()
     try:
         _master(conn, body.master_id)
@@ -511,7 +528,7 @@ def create_entry(body: EntryIn):
                                           note, creditor_id, expense_id, finance_tx_id,
                                           zenmoney_tx_id, source)
                VALUES (?, ?, ?, ?, COALESCE(?, date('now')), ?, ?, ?, ?, ?, ?, ?)""",
-            (eid, body.master_id, body.kind, body.amount, body.happened_at, body.order_id,
+            (eid, body.master_id, body.kind, body.amount, happened_at, body.order_id,
              body.note, body.creditor_id, body.expense_id, body.finance_tx_id,
              body.zenmoney_tx_id, body.source))
         conn.commit()
@@ -609,6 +626,7 @@ def create_offset(body: OffsetIn):
     (зачёт вне заказов — например, встречная услуга)."""
     if not body.amount or body.amount <= 0:
         raise HTTPException(status_code=400, detail="amount must be > 0")
+    happened_at = _iso_day(body.happened_at, "happened_at")
     conn = get_production()
     try:
         master = _master(conn, body.master_id)
@@ -617,7 +635,7 @@ def create_offset(body: OffsetIn):
                 conn, master=master, order_id=body.order_id, amount=body.amount,
                 settled_by="offset", creditor_id=body.creditor_id,
                 title=body.title or body.note, category=body.category,
-                happened_at=body.happened_at)
+                happened_at=happened_at)
             conn.commit()
             return {"kind": "expense", **res,
                     "hint": "обязательство закрыто зачётом, себестоимость заказа выросла"}
@@ -628,7 +646,7 @@ def create_offset(body: OffsetIn):
         conn.execute(
             """INSERT INTO master_ledger (id, master_id, kind, amount, happened_at, note, source)
                VALUES (?, ?, 'offset', ?, COALESCE(?, date('now')), ?, 'manual')""",
-            (eid, body.master_id, body.amount, body.happened_at,
+            (eid, body.master_id, body.amount, happened_at,
              body.note or body.title or "Взаимозачёт"))
         conn.commit()
         return {"kind": "ledger", "id": eid,
@@ -677,6 +695,7 @@ def recognize_work(body: RecognizeWorkIn):
         raise HTTPException(status_code=400, detail=f"category must be one of {'|'.join(EXPENSE_CATEGORIES)}")
     if not (body.title or "").strip():
         raise HTTPException(status_code=400, detail="title required")
+    work_date = _iso_day(body.work_date, "work_date")
     ids = list(dict.fromkeys(body.paid_expense_ids))
     conn = get_production()
     try:
@@ -716,6 +735,9 @@ def recognize_work(body: RecognizeWorkIn):
         # Защита: принятых авансом строк у мастера (по всем заказам) не больше выданных авансов,
         # иначе «аванс» ничем не подкреплён и признание спрятало бы долг.
         paid_advance = round(sum(e["amount"] or 0 for e in paid_rows if e.get("settled_by") == "advance"), 2)
+        # Зачёт — не деньги: отдельной частью, paid = paid_cash + paid_offset + paid_advance.
+        paid_offset = round(sum(e["amount"] or 0 for e in paid_rows
+                                if SETTLED_KIND.get(e.get("settled_by")) == "offset"), 2)
         if paid_advance:
             t = _totals(_entries(conn, master))
             used = round(sum(x["amount"] for x in _entries(conn, master)
@@ -750,7 +772,7 @@ def recognize_work(body: RecognizeWorkIn):
             """INSERT INTO creditors (id, name, total, paid, description, order_id, due_date, status,
                                       closed_at, closed_reason)
                VALUES (?, ?, ?, 0, ?, ?, COALESCE(?, date('now')), 'closed', datetime('now'), 'recognized')""",
-            (cid, master["name"], round(body.total, 2), body.title.strip(), o["id"], body.work_date))
+            (cid, master["name"], round(body.total, 2), body.title.strip(), o["id"], work_date))
         audit(conn, "creditor", cid, "create",
               f"Работа {body.title.strip()} принята на {body.total:g} ₽ ({master['name']}, {o['number']}), "
               f"выплачено {paid:g}")
@@ -763,11 +785,12 @@ def recognize_work(body: RecognizeWorkIn):
         if rest > 0.005:
             accepted = _settle_on_order(conn, master=master, order_id=o["id"], amount=rest, settled_by="none",
                                         creditor_id=cid, title=f"{body.title.strip()} — остаток к оплате",
-                                        category=body.category, happened_at=body.work_date)
+                                        category=body.category, happened_at=work_date)
         after = _master_totals(conn, master)
         result = {"dry_run": body.dry_run, "order_id": o["id"], "order_number": o["number"],
                   "master_id": master["id"], "creditor_id": cid, "total": round(body.total, 2),
-                  "paid": paid, "paid_cash": round(paid - paid_advance, 2), "paid_advance": paid_advance,
+                  "paid": paid, "paid_cash": round(paid - paid_advance - paid_offset, 2),
+                  "paid_offset": paid_offset, "paid_advance": paid_advance,
                   "rest_accepted": max(rest, 0),
                   "accepted_expense_id": accepted["id"] if accepted else None,
                   "linked_expense_ids": [e["id"] for e in paid_rows],
@@ -825,6 +848,7 @@ def contractor_pay(body: ContractorPayIn):
         raise HTTPException(status_code=400, detail="kind must be third_party|advance")
     if not body.amount or body.amount <= 0:
         raise HTTPException(status_code=400, detail="amount must be > 0")
+    expense_date = _iso_day(body.expense_date, "expense_date")
     fin_id = zen_id = None
     if body.tx_id:
         if body.source not in ("bank", "zen"):
@@ -855,7 +879,7 @@ def contractor_pay(body: ContractorPayIn):
         _validate(GeneralExpenseIn(
             title=title, amount=body.amount, purpose=purpose, category=body.category,
             supplier=body.supplier, master_id=body.master_id,
-            expense_date=body.expense_date, finance_tx_id=fin_id, zenmoney_tx_id=zen_id,
+            expense_date=expense_date, finance_tx_id=fin_id, zenmoney_tx_id=zen_id,
             payment_source=body.payment_source,
             accountable_person_id=body.accountable_person_id))
         eid = str(uuid4())
@@ -867,11 +891,11 @@ def contractor_pay(body: ContractorPayIn):
                VALUES (?, NULL, ?, ?, ?, ?, ?, COALESCE(?, date('now')), ?, ?, ?, ?, ?, ?,
                        'manual', 'ledger', datetime('now'))""",
             (eid, title, body.amount, body.category, body.supplier, body.master_id,
-             body.expense_date, "bank" if body.source == "bank" else ("zenmoney" if body.source == "zen" else "manual"),
+             expense_date, "bank" if body.source == "bank" else ("zenmoney" if body.source == "zen" else "manual"),
              fin_id, zen_id, body.payment_source,
              body.accountable_person_id if body.payment_source == "accountable" else None,
              purpose))
-        _sync_cash(conn, eid, body.payment_source, body.amount, title, body.expense_date)
+        _sync_cash(conn, eid, body.payment_source, body.amount, title, expense_date)
         settled = None
         if body.order_id:
             # Парный расход по заказу: деньги ушли выше, здесь только себестоимость
@@ -881,7 +905,7 @@ def contractor_pay(body: ContractorPayIn):
                 conn, master=master, order_id=body.order_id, amount=body.amount,
                 settled_by="third_party" if body.kind == "third_party" else "advance",
                 creditor_id=body.creditor_id, category=body.category,
-                happened_at=body.expense_date)
+                happened_at=expense_date)
         elif body.creditor_id:
             raise HTTPException(status_code=400,
                                 detail="creditor_id без order_id: укажи заказ, которому принадлежит обязательство")
