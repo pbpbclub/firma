@@ -1072,33 +1072,38 @@ def self_transfer_unconfirm(tx_id: str, user=Depends(get_current_user)):
     scope = scope_for(user)
     conn = get_production()
     try:
-        # Строка в нескольких записях (наследие до BEGIN IMMEDIATE в подтверждении) —
-        # отказ при ЛЮБОМ задвоении, а не снятие одной записи: load_confirmed отмечает
-        # строку подтверждённой и по своей записи, и по чужой, где она названа парой.
-        # Сними одну — вторая тут же вернёт подтверждение при ответе 200 «снято».
         rows = conn.execute("SELECT * FROM zm_self_transfer WHERE tx_id = ? OR pair_tx_id = ? "
                             "ORDER BY (tx_id = ?) DESC", (tx_id, tx_id, tx_id)).fetchall()
-        if len(rows) > 1:
-            raise HTTPException(409, {"error": "ambiguous_confirmation", "message":
-                                      "строка входит в несколько подтверждений — снимите лишние по их tx_id, "
-                                      "затем эту", "tx_ids": [r["tx_id"] for r in rows]})
-        row = rows[0] if rows else None
-        if row and not scope.is_owner:
-            ids = [i for i in (row["tx_id"], row["pair_tx_id"]) if i]
+        # Видимость — ДО любого ответа о найденных записях: 409 ниже называет их tx_id.
+        if rows and not scope.is_owner:
+            ids = sorted({i for r in rows for i in (r["tx_id"], r["pair_tx_id"]) if i})
             z = get_zenmoney()
             try:
                 txs = z.execute(f"SELECT * FROM zm_transactions WHERE id IN ({','.join('?' * len(ids))})",
                                 ids).fetchall()
             finally:
                 z.close()
-            # каждая нога записи должна существовать и быть видна (fail-closed)
+            # каждая нога каждой записи должна существовать и быть видна (fail-closed)
             if len(txs) != len(ids) or not all(scope.visible(t) for t in txs):
-                row = None
-        if not row:
+                rows = []
+        if not rows:
             raise HTTPException(404, "подтверждения нет")
-        conn.execute("DELETE FROM zm_self_transfer WHERE tx_id = ?", (row["tx_id"],))
-        audit(conn, "zm_self_transfer", row["tx_id"], "delete", "Подтверждение «перевод себе» снято"
-              + (f" (вместе с парой {row['pair_tx_id']})" if row["pair_tx_id"] else ""), before_row=row)
+        # Строка в нескольких записях (наследие до BEGIN IMMEDIATE в подтверждении) —
+        # отказ, а не снятие одной записи: load_confirmed отмечает строку подтверждённой
+        # и по своей записи, и по чужой, где она названа парой. Сними одну — вторая тут же
+        # вернёт подтверждение при ответе 200 «снято».
+        # Исключение — взаимная пара (X с парой P и P с парой X): это одно подтверждение,
+        # записанное дважды, снимаются обе записи. Отказать нельзя — он сработал бы и по X,
+        # и по P, и снять подтверждение было бы нечем.
+        mutual = len(rows) == 2 and rows[0]["tx_id"] == tx_id and rows[0]["pair_tx_id"] == rows[1]["tx_id"]
+        if len(rows) > 1 and not mutual:
+            raise HTTPException(409, {"error": "ambiguous_confirmation", "message":
+                                      "строка входит в несколько подтверждений — снимите лишние по их tx_id, "
+                                      "затем эту", "tx_ids": [r["tx_id"] for r in rows]})
+        for row in rows:
+            conn.execute("DELETE FROM zm_self_transfer WHERE tx_id = ?", (row["tx_id"],))
+            audit(conn, "zm_self_transfer", row["tx_id"], "delete", "Подтверждение «перевод себе» снято"
+                  + (f" (вместе с парой {row['pair_tx_id']})" if row["pair_tx_id"] else ""), before_row=row)
         conn.commit()
     finally:
         conn.close()

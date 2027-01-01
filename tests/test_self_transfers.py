@@ -193,6 +193,48 @@ def test_unconfirm_respects_visibility(env, migrated):
     assert migrated.execute("SELECT COUNT(*) FROM zm_self_transfer WHERE tx_id='g_in'").fetchone()[0] == 0
 
 
+def _confirmed(migrated, *pairs):
+    migrated.execute("DELETE FROM zm_self_transfer")
+    migrated.executemany("INSERT INTO zm_self_transfer (tx_id, pair_tx_id, note, created_by)"
+                         " VALUES (?, ?, 'наследие', 'owner')", pairs)
+    migrated.commit()
+
+
+@pytest.mark.parametrize("tid", ["p_out", "p_in"])
+def test_unconfirm_mutual_pair_removes_both(env, migrated, tid):
+    """review_lite 02.01: X с парой P и P с парой X — отказ срабатывал по обеим сторонам."""
+    _confirmed(migrated, ("p_out", "p_in"), ("p_in", "p_out"))
+    env["zen"].self_transfer_unconfirm(tid, user=U)
+    assert env["st"].load_confirmed(migrated) == {}
+
+
+def test_unconfirm_refusal_instruction_is_doable(env, migrated):
+    """Инструкция из 409 («снимите лишние, затем эту») проходится до конца."""
+    zen = env["zen"]
+    for pairs in ([("a_in1", "a_out"), ("a_in2", "a_out")],
+                  [("a_out", None), ("a_in1", "a_out")],
+                  [("a_out", "a_in1"), ("a_in1", "a_out"), ("a_in2", "a_out")]):
+        _confirmed(migrated, *pairs)
+        with pytest.raises(HTTPException) as e:
+            zen.self_transfer_unconfirm("a_out", user=U)
+        assert e.value.status_code == 409
+        assert migrated.execute("SELECT COUNT(*) FROM zm_self_transfer").fetchone()[0] == len(pairs)
+        for extra in [t for t in e.value.detail["tx_ids"] if t != "a_out"]:
+            zen.self_transfer_unconfirm(extra, user=U)
+        if "a_out" in env["st"].load_confirmed(migrated):
+            zen.self_transfer_unconfirm("a_out", user=U)
+        assert env["st"].load_confirmed(migrated) == {}
+
+
+def test_unconfirm_ambiguity_hidden_from_narrow_access(env, migrated):
+    """Задвоение по скрытой строке узкому доступу — 404 без tx_ids, а не 409."""
+    _confirmed(migrated, ("g_in", None), ("g_out", "g_in"))
+    with pytest.raises(HTTPException) as e:
+        env["zen"].self_transfer_unconfirm("g_in", user={"email": "buh@example.com", "role": "admin"})
+    assert (e.value.status_code, e.value.detail) == (404, "подтверждения нет")
+    assert migrated.execute("SELECT COUNT(*) FROM zm_self_transfer").fetchone()[0] == 2
+
+
 def test_statement_search_folds_cyrillic_case(env):
     """SQLite LIKE не сворачивает регистр кириллицы: «юрий» и «платёжный» давали пустую выписку."""
     zen = env["zen"]
